@@ -11,7 +11,7 @@ import pysubs2
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 from subtitle_paths import FF, PROBE
-from subtitle_mux import _probe, _verify, mux
+from subtitle_mux import _probe, _track, _verify, mux
 
 
 def packets(path, selector):
@@ -23,6 +23,16 @@ def packets(path, selector):
 
 
 class MuxTest(unittest.TestCase):
+    def test_language_aliases_and_unlisted_targets(self):
+        self.assertEqual(_track("bilingual-fre","en"), ("Original + French", "fra"))
+        self.assertEqual(_track("bilingual-jw","en"), ("Original + Javanese", "jav"))
+        self.assertEqual(_track("bilingual-yue","en"), ("Original + Cantonese", "yue"))
+        self.assertEqual(_track("bilingual-fil","en"), ("Original + FIL", "fil"))
+        self.assertEqual(_track("bilingual-eo","en"), ("Original + EO", "epo"))
+        for invalid in ("bilingual-auto", "bilingual-zz", "bilingual-", "invalid"):
+            with self.assertRaises(ValueError):
+                _track(invalid,"ja")
+
     def test_round_trip(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder)
@@ -47,10 +57,12 @@ class MuxTest(unittest.TestCase):
                             "-avoid_negative_ts", "disabled", multi], check=True)
             for src, subtitle, lang, tracks, title, code in (
                     (video, srt, "zh", 1, "简体中文", "zho"),
-                    (video, srt, "bilingual-en", 1, "原文与英文", "eng"),
+                    (video, srt, "bilingual-en", 1, "Original + English", "eng"),
+                    (video, srt, "bilingual-fr", 1, "Original + French", "fra"),
                     (multi, ass, "bilingual", 2, "原文与中文", "zho")):
-                if lang in ("bilingual", "bilingual-en"):
-                    translations = ("第一圈", "进站") if code == "zho" else ("Lap one", "Pit stop")
+                if lang.startswith("bilingual"):
+                    translations = {"zho": ("第一圈", "进站"), "eng": ("Lap one", "Pit stop"),
+                                    "fra": ("Premier tour", "Arrêt au stand")}[code]
                     for row, source, translation in zip(rows, ("一周目", "ピットイン"), translations):
                         row.text = source + r"\N" + translation
                     rows.save(str(subtitle))
@@ -83,11 +95,14 @@ class MuxTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "width"):
                 _verify(_probe(multi), result, "ass", "zho", 5)
             for code, expected in (("auto", "und"), ("en", "eng"), ("ja", "jpn"), ("ko", "kor"),
-                                   ("fr", "fra"), ("de", "deu"), ("es", "spa"), ("zh", "zho")):
+                                   ("fr", "fra"), ("de", "deu"), ("es", "spa"), ("zh", "zho"),
+                                   ("jw", "jav"), ("haw", "haw"), ("yue", "yue")):
                 with self.subTest(source=code):
                     out = p / ("original-" + code + ".mkv")
                     mux(video, srt, out, "en", updates.append, source_language=code)
-                    self.assertEqual(_probe(out)["streams"][-1]["tags"].get("language", "und"), expected)
+                    tags = _probe(out)["streams"][-1]["tags"]
+                    self.assertEqual(tags.get("language", "und"), expected)
+                    self.assertEqual(tags["title"], "Original")
 
 
 if __name__ == "__main__":

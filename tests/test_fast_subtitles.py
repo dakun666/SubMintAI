@@ -310,6 +310,43 @@ class FastSubtitles(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '第二行字号'):
                 self.execute(*opts,'--language','bilingual-en','--en-font-size','50')
 
+    def test_language_extension_isolates_terms_phrases_and_cache(self):
+        path = self.folder/'station.json'
+        data = dict(name='Station', language='fra', phrases={'Box this lap.':'Arrêt ce tour.'},
+                    terms={'wing':'aileron'})
+        path.write_text(json.dumps(data), 'utf8')
+        opts = ('--library', str(path), '--language', 'bilingual-fr', '--format', 'srt')
+        with patch.object(f, 'request_lines', return_value=(['Aileron cassé.'], False)) as remote:
+            result = self.execute(*opts)
+            self.assertTrue(result['output'].endswith('.fr-en.srt'))
+            self.assertEqual(remote.call_args.args[2:4], ([2], 'fr'))
+            self.assertIn('French', remote.call_args.args[1])
+            self.assertIn('aileron', remote.call_args.args[1])
+            self.assertEqual(self.execute(*opts)['stage'], '已跳过')
+            data['phrases']['Box this lap.'] = 'Aux stands.'
+            path.write_text(json.dumps(data), 'utf8')
+            result = self.execute(*opts)
+            self.assertEqual(pysubs2.load(result['output'])[0].plaintext, 'Box this lap.\nAux stands.')
+            remote.return_value = (['Box.', 'Flügel.'], False)
+            self.execute(*opts, '--language', 'bilingual-de')
+            self.assertNotIn('aileron', remote.call_args.args[1])
+            self.assertEqual(remote.call_args.args[2:4], ([1, 2], 'de'))
+            remote.reset_mock()
+            self.execute(*opts, '--language', 'bilingual-eng')
+            remote.assert_not_called()
+
+    def test_language_only_and_english_glossaries(self):
+        path = self.folder/'extension.json'
+        path.write_text('{"name":"Spanish","language":"es"}', 'utf8')
+        self.assertEqual(f.load_library(path)['language'], 'es')
+        for value in ('../', 'zh\n', None, 42, [], 'auto', 'end'):
+            path.write_text(json.dumps(dict(name='x', language=value)), 'utf8')
+            with self.assertRaisesRegex(ValueError, 'language'):
+                f.load_library(path)
+        lib = dict(language='en', terms={}, phrases={'Avion':'Plane'})
+        with patch.object(f, 'request_lines', side_effect=AssertionError):
+            self.assertEqual(f.translate(self.folder, 1, ['Avion'], [], [], lib, 'en'), (['Plane'], True))
+
     def test_reject_missing_duplicate_and_empty(self):
         for raw in ('1|这圈', '1|一\n1|二', '1|\n2|二', '2|一\n1|二'):
             for target in ('zh','en'):

@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+from subtitle_inputs import language_code
+
 
 def ggml_model(path):
     if not path:
@@ -47,7 +49,7 @@ def load_library(path):
     if path.stat().st_size > 8 * 1024 * 1024:
         raise ValueError('单个术语库应小于 8 MB')
     data = json.loads(path.read_text('utf-8-sig'), object_pairs_hook=_unique)
-    fields = ('name', 'domain', 'terms', 'phrases', 'hotwords', 'context', 'review_prefixes')
+    fields = ('name', 'language', 'domain', 'terms', 'phrases', 'hotwords', 'context', 'review_prefixes')
     if not isinstance(data, dict) or set(data).difference(fields):
         raise ValueError('需要 JSON 对象，仅支持 ' + '、'.join(fields))
 
@@ -55,6 +57,8 @@ def load_library(path):
         return (isinstance(text, str) and 0 < len(text) <= limit and text == text.strip()
                 and text.isprintable() and (allow_pipe or '|' not in text))
 
+    if 'language' in data:
+        data['language'] = language_code(data['language'])
     if 'domain' in data and not valid(data['domain'], 40):
         raise ValueError('domain 需要不超过 40 个字符的单行标签')
     if 'context' in data and not valid(data['context'], 1000, allow_pipe=True):
@@ -67,10 +71,10 @@ def load_library(path):
     for field in ('terms', 'phrases'):
         table = data.setdefault(field, {})
         if not isinstance(table, dict) or not all(valid(k, 300) and valid(v, 300) for k,v in table.items()):
-            raise ValueError(f'{field} 需要原文到中文的单行文本映射，最长 300 个字符')
+            raise ValueError(f'{field} 需要原文到目标语言的单行文本映射，最长 300 个字符')
     words = data.setdefault('hotwords', [])
     if not isinstance(words, list) or not all(valid(w, 60) for w in words) or len(' '.join(words)) > 240:
         raise ValueError('hotwords 需要短词列表，总长度不超过 240 字符')
-    if not (words or data['terms'] or data['phrases'] or data.get('context') or prefixes):
+    if not (data.get('language') or words or data['terms'] or data['phrases'] or data.get('context') or prefixes):
         raise ValueError('术语库为空')
     return data

@@ -92,7 +92,13 @@ def resources(kind):
 
 def register(kind, path):
     path = path.expanduser().resolve(strict=True)
-    name = validate_model(path).name if kind == 'models' else load_library(path)['name']
+    if kind == 'models':
+        name = validate_model(path).name
+    else:
+        library = load_library(path)
+        name = library['name']
+        if 'language' in library:
+            name += '@' + library['language']
     state = queue.CONTROL / (kind + '.json')
     with queue.locked(state):
         items = queue.read(state, {})

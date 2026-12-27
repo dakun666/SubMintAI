@@ -79,6 +79,16 @@ class CommandLine(unittest.TestCase):
                 if runner.poll() is None:
                     runner.kill()
 
+    def test_multilingual_registry(self):
+        for code, text in [('fr', 'Bonjour'), ('de', 'Hallo')]:
+            config = dict(name='Station', language=code, phrases={'Hello': text})
+            path = self.root/(code + '.json')
+            path.write_text(json.dumps(config), encoding='utf8')
+            self.assertEqual(self.cli('glossaries','import',path)['name'], 'Station@'+code)
+        result = self.cli('run','media/a clip.mp4','--source-subtitles','sample.srt','--source-language','en',
+                          '--glossary','Station@fr','--language','bilingual-fr','--format','srt')
+        self.assertIn('Hello\nBonjour', Path(result['output']).read_text('utf8'))
+
     def test_registry(self):
         (self.root/'station.json').write_text('{"name":"Station","phrases":{"Hello":"你好"}}',encoding='utf8')
         self.cli('glossaries','import','station.json')

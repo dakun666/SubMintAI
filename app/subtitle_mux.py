@@ -6,10 +6,9 @@ from pathlib import Path
 import pysubs2
 
 from ffmpeg_progress import run_progress
+from subtitle_inputs import LANGUAGE_NAMES, iso3, language_code
 from subtitle_paths import FF, PROBE
 
-LANGUAGES = {"auto": "und", "en": "eng", "ja": "jpn", "ko": "kor", "fr": "fra",
-             "de": "deu", "es": "spa", "zh": "zho"}
 FIELDS = ("codec_type", "codec_name", "extradata_hash", "width", "height", "pix_fmt",
           "color_range", "color_space", "color_transfer", "color_primaries",
           "sample_aspect_ratio", "side_data_list", "channels", "sample_rate")
@@ -52,18 +51,29 @@ def _verify(source, result, codec, lang, end):
         raise ValueError("封装后的字幕结束时间不符")
 
 
+def _track(language, source_language):
+    if language == "en":
+        return "Original", "und" if source_language == "auto" else iso3(source_language)
+    if language == "zh":
+        return "简体中文", "zho"
+    if language == "bilingual":
+        target = "zh"
+    elif language.startswith("bilingual-"):
+        target = language_code(language.removeprefix("bilingual-"))
+    else:
+        raise ValueError("Invalid language code")
+    if target == "zh":
+        return "原文与中文", "zho"
+    return "Original + " + LANGUAGE_NAMES.get(target, target.upper()), iso3(target)
+
+
 def mux(video: Path, subtitle: Path, output: Path, language: str, progress, source_language="auto"):
     if output.exists():
         raise FileExistsError(output)
     if output.suffix.lower() != ".mkv" or subtitle.suffix.lower() not in (".ass", ".srt"):
         raise ValueError("仅支持将 ASS 或 SRT 字幕封装为 MKV")
     codec = "ass" if subtitle.suffix.lower() == ".ass" else "subrip"
-    title, lang = {
-        "zh": ("简体中文", "zho"),
-        "bilingual": ("原文与中文", "zho"),
-        "bilingual-en": ("原文与英文", "eng"),
-        "en": ("原文", LANGUAGES.get(source_language, "und")),
-    }[language]
+    title, lang = _track(language, source_language)
     rows = pysubs2.load(str(subtitle), encoding="utf-8-sig").get_text_events()
     if not rows or any(r.start < 0 or r.duration <= 0 or not r.plaintext.strip() for r in rows):
         raise ValueError("字幕为空或时间无效")

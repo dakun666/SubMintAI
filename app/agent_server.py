@@ -6,6 +6,7 @@ import threading
 
 from cli_queue import execute, plan
 from subtitle_inputs import LANGUAGES
+from subtitle_library import load_library
 
 VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 DESCRIPTIONS = {
@@ -26,6 +27,10 @@ class Session:
         self.thread = None
         self.job = None
         languages = ['en', 'bilingual', 'bilingual-en'] if args.allow_translation else ['en']
+        if args.allow_translation and args.library:
+            target = load_library(args.library).get('language', 'zh')
+            if target not in ('zh', 'en'):
+                languages.append('bilingual-' + target)
         self.properties = {
             'video': {'type': 'string'}, 'source_subtitles': {'type': 'string'}, 'output': {'type': 'string'},
             'language': {'type': 'string', 'enum': languages},

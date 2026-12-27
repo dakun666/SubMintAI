@@ -66,6 +66,16 @@ class Agent(unittest.TestCase):
         self.assertEqual(result['status'], 'done', result)
         self.assertIn('Hello', Path(result['progress']['output']).read_text('utf8'))
 
+    def test_host_glossary_extends_translation_choices(self):
+        config = self.base/'fr.json'
+        config.write_text('{"name":"FR","language":"fr"}', encoding='utf8')
+        query = dict(jsonrpc='2.0', id=1, method='tools/list')
+        response = subprocess.check_output(
+            [sys.executable, 'app/submint.py', 'mcp', '--root', 'media', '--allow-translation', '--library', config],
+            cwd=self.base, input=json.dumps(query)+'\n', encoding='utf8', timeout=10)
+        tool = json.loads(response)['result']['tools'][0]
+        self.assertIn('bilingual-fr', tool['inputSchema']['properties']['language']['enum'])
+
     def test_pause_resume(self):
         worker = self.base/'app/fast_subtitles.py'
         engine = worker.read_bytes()
