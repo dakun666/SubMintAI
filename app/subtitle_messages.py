@@ -162,6 +162,7 @@ def english_message(text: str) -> str:
     return text
 
 LABELS = {
+    '翻译工具': 'Translation',
     'AI 模型': 'AI model',
     '跟随系统': 'System', '界面语言': 'Interface', '自动识别': 'Auto',
     **{label: LANGUAGE_NAMES[code] for code, label in LANGUAGES.items()},
@@ -178,8 +179,9 @@ LABELS = {
     '字号': 'Size', '位置': 'Position', '上下边距': 'Vertical margin',
     '添加视频…': 'Add videos…', '添加文件夹…': 'Add folder…', '指定原文字幕…': 'Set source subtitles…',
     '上移': 'Up', '下移': 'Down', '移除所选': 'Remove selected', '清空列表': 'Clear queue',
-    '拖入视频或整个文件夹\n\n支持 MP4、MKV、MOV 等格式，自动包含子目录':
-        'Drop videos or folders here\n\nMP4, MKV, MOV and more. Subfolders are included.',
+    '拖入视频或文件夹': 'Drop videos or folders here',
+    '选择视频': 'Choose videos', '选择文件夹': 'Choose folder',
+    '设置': 'Settings', '更多选项': 'More options', '完成': 'Done',
     '暂停队列': 'Pause', '打开输出目录': 'Open output folder',
     '停止当前任务，保留可复用的识别和翻译结果': 'Stop the current job and keep reusable transcripts and translations.',
 }

@@ -15,7 +15,7 @@ import pysubs2
 from ai_cli import PROVIDERS, command, model_id, prepare_workdir, response_text
 from dependency_check import check
 from subtitle_paths import ROOT, MODEL, DEFAULT_FONT
-from subtitle_inputs import LANGUAGES, LANGUAGE_NAMES, language_code
+from subtitle_inputs import LANGUAGES, LANGUAGE_NAMES, language_code, match_source
 from subtitle_library import ggml_model, load_library, validate_model
 from subtitle_timing import clock_text
 from runtime_io import acquire_lock, release_lock, atomic_json
@@ -406,11 +406,7 @@ def publish(video, args, job, rows, clock, note):
 
 def run(args):
     video = Path(args.video).resolve(strict=True)
-    codes = {'auto': ('en','eng','orig'), 'en': ('en','eng'), 'zh': ('orig',)}.get(
-        args.source_language, (args.source_language,))
-    english = Path(args.english).resolve(strict=True) if args.english else next(
-        (path for code in codes for ext in ('srt','ass')
-         if (path := video.with_suffix(f'.{code}.{ext}')).is_file()), None)
+    english = Path(args.english).resolve(strict=True) if args.english else match_source(video, args.source_language)
     if root := os.environ.get('SUBMINT_MEDIA_ROOT'):
         # Check the worker's actual selection, including automatically matched sidecars.
         for path in (video, english, Path(args.output)):

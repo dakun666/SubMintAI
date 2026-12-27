@@ -65,7 +65,7 @@ class DependencyGates(unittest.TestCase):
         self.assertEqual(w.dependencies.text(), 'Dependencies · 1 unavailable')
         with patch.object(QDialog, 'exec', return_value=QDialog.Rejected):
             w.dependencies.details()
-        layout = w.findChild(QDialog).layout()
+        layout = next(d.layout() for d in w.findChildren(QDialog) if d.windowTitle() == 'Dependencies and setup')
         labels = [layout.itemAtPosition(i, 0).widget().text() for i in range(len(TOOLS))]
         self.assertCountEqual(labels, ['FFmpeg', 'CUDA', 'whisper.cpp', 'Codex CLI', 'Claude Code',
                                        'Gemini CLI', 'Cursor CLI', 'OpenCode', 'DeepSeek Harness (selected)'])

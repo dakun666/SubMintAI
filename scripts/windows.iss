@@ -96,6 +96,7 @@ zh.Retry=请检查网络连接和磁盘空间，然后重新运行安装程序�
 Source: "{#SourceDir}\skills\submint\SKILL.md"; DestDir: "{app}\skills\submint"; Flags: ignoreversion
 Source: "{#SourceDir}\app\*.py"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "{#SourceDir}\app\SubMintAI.ico"; DestDir: "{app}\app"; Flags: ignoreversion
+Source: "{#SourceDir}\app\chevron.svg"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "{#SourceDir}\app\subtitle_policy.toml"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "{#SourceDir}\scripts\bootstrap.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

@@ -2,11 +2,15 @@
 
 English · [简体中文](README.zh-CN.md)
 
-SubMintAI generates subtitles on Windows, macOS, and Linux. Use the desktop app, command line, or an [Agent Skill](#agent-skill) that runs the CLI directly. Keep the original language or add a translation on a second line. Chinese and English are built in, and a [language glossary](#add-a-translation-language) can add other languages. Export ASS, SRT, or a new MKV with a switchable subtitle track.
+SubMintAI is a lightweight, open-source tool for video creators and translators. Generate original-language or bilingual subtitles for local videos.
+
+Drop in a video or folder, choose the output, and start. Whisper transcribes speech locally. If you already have SRT or ASS subtitles, SubMintAI reuses their timing and skips transcription.
 
 [Download v0.1.1](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.1) · [Quick start](#quick-start) · [Glossaries](#glossaries) · [Command line](#command-line) · [Agent Skill](#agent-skill) · [Report an issue](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
 
-**Speech recognition runs locally. Translation and automatic proofreading share your selected AI CLI and model.** Source-only output requires no AI CLI or sign-in. Existing source subtitles let you skip both audio extraction and speech recognition.
+Export SRT or ASS files, or add a switchable subtitle track to a new MKV. For translation and proofreading, choose an AI CLI and model. A [glossary](#glossaries) keeps names and terminology consistent across videos and can [add languages](#add-a-translation-language) beyond Chinese and English.
+
+Available on Windows, macOS and Linux through the desktop app, [command line](#command-line) or [Agent Skill](#agent-skill).
 
 | Feature | Tools |
 | --- | --- |
@@ -17,6 +21,8 @@ SubMintAI generates subtitles on Windows, macOS, and Linux. Use the desktop app,
 | Embedding subtitles in MKV | FFmpeg |
 
 ## Quick start
+
+**The redesigned desktop interface and first-run model prompt are available in the current source only.** In the published v0.1.1 packages, select a model before starting if you need speech recognition. Interface language, dependency checks, and CLI + Skill installation are on the toolbar. The desktop steps below describe the current source.
 
 ### 1. Install and launch
 
@@ -35,9 +41,9 @@ SubMintAI creates a private `.submint` environment. It uses a compatible native 
 
 **Source and headless installs.** From a source checkout, run `.\install.cmd` in Windows PowerShell or `bash install.sh` on macOS/Linux. For the [CLI](#command-line) without Qt, add `--cli-only` to the source install command or run `bash install.sh --cli-only` in the extracted Linux release. Rerun without that flag to add the desktop app, then [activate the environment](#command-line) and run `submint gui`.
 
-The **Interface** setting at the top right defaults to **System**. Chinese systems use Simplified Chinese and all other systems use English. You can switch to 简体中文 or English at any time. The app saves your choice independently of the subtitle language.
+Open **Settings** at the top of the window to change the interface language, check dependencies, or [install the CLI and Skill](#agent-skill). The interface follows the system by default, using Simplified Chinese on Chinese systems and English elsewhere. You can select 简体中文 or English independently of the subtitle language.
 
-Use **Dependencies** at the top right to review startup checks, open setup guides, and run the checks again. Restart the app after changing the system `PATH`.
+Use **Settings → Dependencies** to review startup checks, open setup guides, and run the checks again. Restart the app after changing the system `PATH`.
 
 - Audio extraction and MKV output require FFmpeg. With existing source subtitles, you can still export sidecar files without it.
 - SubMintAI detects GPU vendors and recommends a [speech model and runtime](#choose-a-speech-engine). You can also run `submint doctor` to see `gpus`, `recommendations`, and dependency checks.
@@ -90,8 +96,8 @@ On Linux, follow the [faster-whisper GPU setup instructions](https://github.com/
 
 | What you have or need | What to do |
 | --- | --- |
-| Video only | Choose **Download model** or **Import model**. **Source** defaults to **Auto**. You can also choose from around 100 source languages, including Japanese, Arabic, Spanish, and French. |
-| Video and source subtitles | Select the video, click **Set source subtitles**, and choose a UTF-8 SRT or ASS file. SubMintAI reads the text and timing and applies your styles on export. |
+| Video only | Click **Start**. If speech recognition is needed and no usable model is selected, download the suggested model, import one, or choose **Other models**. Under **More options**, leave **Source** on **Auto** or choose from around 100 languages. |
+| Video and source subtitles | Select the video and use **Set source subtitles** to choose a UTF-8 SRT or ASS file, or let SubMintAI match it by filename. Both paths skip audio extraction and recognition for that video. The app applies your styles on export. |
 | Translation | Choose a bilingual output and configure [one AI CLI](#translation-and-proofreading). |
 
 **No speech model is bundled or preselected.** In **Download model**, choose **faster-whisper · CTranslate2** or **whisper.cpp · GGML**, then select tiny, base, small, medium, large-v2, large-v3, or large-v3-turbo. GGML names start with `ggml-`. The app downloads the multilingual model from Hugging Face, shows the transferred and total MB across all files, and selects the verified model in `models/downloads/<model>/`.
@@ -107,7 +113,7 @@ If the video has multiple audio tracks, recognition uses the first one. Auto det
 
 #### Translation and proofreading
 
-**AI CLI** and **AI model** appear only for bilingual subtitles. Install one of the tools below, configure access to a model, and make sure the command is on the `PATH` used by SubMintAI. Translation and proofreading may use your account quota.
+For bilingual subtitles, expand **More options** to choose **AI CLI** and **AI model**. Install one of the tools below, configure access to a model, and make sure the command is on the `PATH` used by SubMintAI. Translation and proofreading may use your account quota. Source-only output needs no AI CLI.
 
 | AI CLI | Command | `--ai-cli` value |
 | --- | --- | --- |
@@ -136,9 +142,11 @@ SubMintAI remembers each CLI’s model choice separately. Translation and proofr
 
 ### 3. Generate subtitles in batches
 
-1. Drag in videos or folders. The app scans subfolders recursively. Use **Up** and **Down** to reorder jobs.
-2. Choose the subtitle languages, format, and output type. The default is a source-only ASS sidecar. Leave **Save to** blank to save each result beside its video.
+1. Drop videos or a folder into the empty window, or select them using the buttons there. The app includes subfolders. Use **Up** and **Down** to reorder jobs.
+2. Choose **Subtitles**, **Output**, and **Format** on the main screen. The default is a source-only ASS file beside each video.
 3. Click **Start**. Expand a job to see progress, elapsed time, and cache reuse for each step. When it finishes, click **Open output folder**.
+
+Expand **More options** to set the source language, speech model, glossary, translation tool and model, save location, or subtitle style. Leave **Save to** blank to keep each result beside its video.
 
 | Subtitles | Command-line option | Behavior |
 | --- | --- | --- |
@@ -292,7 +300,7 @@ The SubMintAI Skill lets Codex or Claude Code run the local CLI directly. There 
 
 ### One-click desktop install
 
-Click **Install CLI + Skill** at the top of the main window to install the `submint` command and the Codex Skill for your account. For Claude Code, open the arrow beside the button and choose **Claude Code**. Both options reuse the app's Python environment without downloading dependencies again.
+Choose **Settings → Install CLI + Skill** to install the `submint` command and the Codex Skill for your account. In v0.1.1, use **Install CLI + Skill** directly on the toolbar. Select **Claude Code** in the installation menu for that agent. Both options reuse the app's Python environment without downloading dependencies again.
 
 Windows adds only the application's `.submint\commands` folder to your user PATH. macOS and Linux use `~/.local/bin/submint` and update your shell startup file if needed. The installer backs up existing settings before changing them. Restart your terminal, run `submint --version`, and reopen your agent. On Windows, sign out and back in if the command remains unavailable.
 

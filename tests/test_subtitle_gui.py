@@ -52,6 +52,8 @@ class QueueTests(unittest.TestCase):
     def test_dynamic_models_preserve_edits_and_ignore_late_results(self):
         w = self.window
         w.language.setCurrentIndex(w.language.findData('bilingual'))
+        self.assertFalse(w.model_delay.isActive())
+        w.more.click()
         self.assertTrue(w.model_delay.isActive())
         w.model_delay.stop()
         query = Mock()
@@ -95,6 +97,9 @@ class QueueTests(unittest.TestCase):
         w = self.window
         self.assertTrue(w.ai_settings.isHidden())
         w.language.setCurrentIndex(w.language.findData('bilingual'))
+        self.assertFalse(w.ai_settings.isVisible())
+        w.more.click()
+        w.model_delay.stop()
         self.assertTrue(w.ai_settings.isVisible())
         self.assertEqual(6, w.ai_cli.count())
         self.assertEqual('codex', w.ai_cli.currentData())
@@ -108,6 +113,7 @@ class QueueTests(unittest.TestCase):
         self.assertNotIn('ai_model', w.options())
         w.ai_cli.setCurrentIndex(w.ai_cli.findData('claude'))
         self.assertEqual('sonnet', w.ai_model.currentText())
+        w.advanced.accept()
         w.begin()
         args = self.worker.call_args.args[1]
         self.assertEqual('claude', args[args.index('--ai-cli') + 1])
@@ -146,6 +152,9 @@ class QueueTests(unittest.TestCase):
         self.assertEqual('en', w.language.currentData())
         w.language.setCurrentIndex(w.language.findData('bilingual-fr'))
         self.assertEqual('原文 + 法语', w.language.currentText())
+        self.assertFalse(w.ai_settings.isVisible())
+        w.more.click()
+        w.model_delay.stop()
         self.assertTrue(w.ai_settings.isVisible())
         self.assertFalse(w.secondary[0].isHidden())
         self.assertIn('目标语言不同', w.scene.toolTip())
@@ -153,6 +162,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual('法语 · first', w.scene.currentText())
         self.assertEqual(str(self.root / 'first.json'), w.scene.toolTip())
         w.ai_model.setEditText('my-model')
+        w.advanced.accept()
         w.begin()
         args = self.worker.call_args.args[1]
         self.assertEqual('bilingual-fr', args[args.index('--language') + 1])
@@ -218,6 +228,8 @@ class QueueTests(unittest.TestCase):
     def test_install_cli_and_skill(self):
         w = self.window
         button = w.cli_install
+        self.assertFalse(button.isVisible())
+        w.settings_button.click()
         self.assertTrue(button.isVisible())
         self.assertEqual(button.text(), '安装 CLI + Skill')
         with patch.object(w.cli_worker, 'start') as start, \
@@ -311,6 +323,39 @@ class QueueTests(unittest.TestCase):
         with patch.object(w, 'download_model') as download:
             next(a for a in w.model_download.menu().actions() if a.text() == 'ggml-small').trigger()
             download.assert_called_once_with('ggml-small')
+
+    def test_first_video_setup_and_existing_subtitles(self):
+        w = self.window
+        w.clear_queue()
+        self.assertTrue(w.empty.isVisible())
+        self.assertFalse(w.queue_tools.isVisible() or w.queue.isVisible() or w.bar.isVisible())
+        self.assertFalse(w.start.isEnabled())
+        video = self.root / 'c.ts'
+        with patch.object(gui.QFileDialog, 'getOpenFileNames', return_value=([str(video)], '')):
+            w.pick_video.click()
+        self.assertTrue(w.queue.isVisible() and w.queue_tools.isVisible())
+        self.assertFalse(w.empty.isVisible())
+        with patch('setup_guide._model', return_value=None), patch('setup_guide._ask', return_value=None) as ask:
+            w.start.click()
+            ask.assert_called_once()
+            self.worker.assert_not_called()
+            video.with_suffix('.en.srt').touch()
+            w.start.click()
+            ask.assert_called_once()
+        self.worker.assert_called_once()
+        self.assertTrue(w.pause.isVisible() and w.bar.isVisible())
+        w.stop()
+        w.finished(1, gui.QProcess.CrashExit)
+        self.assertFalse(w.pause.isVisible() or w.bar.isVisible())
+
+    def test_translation_setup_only_when_relevant(self):
+        w = self.window
+        w.dependencies.apply({'codex': 'missing', 'claude': '', 'cuda': 'missing'})
+        self.assertFalse(w.setup_action.isVisible())
+        w.language.setCurrentIndex(w.language.findData('bilingual'))
+        self.assertTrue(w.setup_action.isVisible())
+        w.ai_cli.setCurrentIndex(w.ai_cli.findData('claude'))
+        self.assertFalse(w.setup_action.isVisible())
 
     def test_queue(self):
         w = self.window
@@ -509,6 +554,7 @@ class QueueTests(unittest.TestCase):
     def test_format_delivery(self):
         w = self.window
         self.assertEqual(('ass', 'standalone'), (w.format.currentData(), w.delivery.currentData()))
+        w.more.click()
         w.toggle.click()
         w.language.setCurrentIndex(w.language.findData('bilingual'))
         w.fields['en_font_size'].setValue(100)
@@ -523,6 +569,7 @@ class QueueTests(unittest.TestCase):
         self.assertTrue(w.panel.isHidden())
         self.assertTrue(w.toggle.isHidden())
         self.assertIn('不重新编码', w.delivery.toolTip())
+        w.advanced.accept()
         w.begin()
         args = self.worker.call_args.args[1]
         self.assertEqual('srt', args[args.index('--format') + 1])

@@ -80,6 +80,13 @@ def iso3(code):
     return _ISO3.get(language_code(code), code)
 
 
+def match_source(video, source_language):
+    codes = {'auto': ('en', 'eng', 'orig'), 'en': ('en', 'eng'), 'zh': ('orig',)}.get(
+        source_language, (source_language,))
+    return next((path for code in codes for ext in ('srt', 'ass')
+                 if (path := video.with_suffix(f'.{code}.{ext}')).is_file()), None)
+
+
 def videos(paths):
     for path in map(Path, paths):
         folder = path.is_dir()
