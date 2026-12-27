@@ -46,6 +46,7 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   verify:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: source
     strategy:
       fail-fast: false
@@ -119,7 +120,7 @@ jobs:
             test "$(installed/.submint/bin/submint --version)" = "submint ${TAG#v}"
           fi
           echo "SUBMINT_PYTHON=$py" >> "$GITHUB_ENV"
-          "installed/$py" -m unittest tests.test_install tests.test_package_release tests.test_cli tests.test_mcp tests.test_gpu_info tests.test_ggml tests.test_whisper_cpp
+          "installed/$py" -m unittest tests.test_install tests.test_package_release tests.test_cli tests.test_mcp tests.test_gpu_info tests.test_ggml tests.test_whisper_cpp tests.test_install_whisper_cpp tests.test_subtitle_inputs tests.test_fast_subtitles.FastSubtitles.test_language_extension_isolates_terms_phrases_and_cache
       - name: Open the desktop window offscreen
         working-directory: installed
         run: |
@@ -168,18 +169,32 @@ jobs:
 
   publish:
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/v0.1.0'
-    needs: [source, verify]
+    needs: source
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
+      - name: Locate the successful main build for this exact tag commit
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.source.outputs.commit }}
+        run: |
+          run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=push&branch=main&head_sha=$COMMIT&status=success" \
+            --jq '.workflow_runs | map(select(.head_branch == "main")) | first | .id // empty')
+          test -n "$run_id"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq .head_sha)" = "$COMMIT"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.verified.outputs.run_id }}
           pattern: installer-*
           merge-multiple: true
           path: dist
