@@ -23,8 +23,8 @@ cat >"$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.dakun666.SubMintAI</string>
     <key>CFBundleName</key><string>SubMintAI</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.1.1</string>
+    <key>CFBundleVersion</key><string>2</string>
 </dict>
 </plist>
 PLIST
@@ -32,7 +32,7 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify "$app"
 ln -s /Applications "$stage/Applications"
-image="dist/SubMintAI-0.1.0-$target.dmg"
+image="dist/SubMintAI-0.1.1-$target.dmg"
 hdiutil create -quiet -volname SubMintAI -srcfolder "$stage" -format UDZO "$image"
 hdiutil verify "$image"
 mount=$(mktemp -d)

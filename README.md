@@ -2,9 +2,9 @@
 
 English · [简体中文](README.zh-CN.md)
 
-SubMintAI generates subtitles on Windows, macOS, and Linux. Use the desktop app, command line, or a local MCP client. Keep the original language or add a translation on a second line. Chinese and English are built in, and a [language glossary](#add-a-translation-language) can add other languages. Export ASS, SRT, or a new MKV with a switchable subtitle track.
+SubMintAI generates subtitles on Windows, macOS, and Linux. Use the desktop app, command line, or an [Agent Skill](#agent-skill) that runs the CLI directly. Keep the original language or add a translation on a second line. Chinese and English are built in, and a [language glossary](#add-a-translation-language) can add other languages. Export ASS, SRT, or a new MKV with a switchable subtitle track.
 
-[Download v0.1.0](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0) · [Quick start](#quick-start) · [Glossaries](#glossaries) · [Command line](#command-line) · [MCP](#mcp) · [Report an issue](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
+[Download v0.1.1](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.1) · [Quick start](#quick-start) · [Glossaries](#glossaries) · [Command line](#command-line) · [Agent Skill](#agent-skill) · [Report an issue](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
 
 **Speech recognition runs locally. Translation and automatic proofreading share your selected AI CLI and model.** Source-only output requires no AI CLI or sign-in. Existing source subtitles let you skip both audio extraction and speech recognition.
 
@@ -20,20 +20,20 @@ SubMintAI generates subtitles on Windows, macOS, and Linux. Use the desktop app,
 
 ### 1. Install and launch
 
-Download the file for your computer from [v0.1.0](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0). Compare its SHA-256 hash with `SHA256SUMS` before opening it.
+For the desktop app, download the file for your computer from [v0.1.1](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.1). Compare its SHA-256 hash with `SHA256SUMS` before opening it.
 
 | Platform | Download | Install once | Launch the desktop app |
 | --- | --- | --- | --- |
-| Windows x64 | `SubMintAI-0.1.0-windows-x64.exe` | Run the Inno Setup installer and choose a writable folder. | Open **SubMintAI** from the Start menu. |
-| macOS, Apple silicon | `SubMintAI-0.1.0-macos-arm64.dmg` | Open the DMG and drag **SubMintAI** into **Applications**. | Open the app and confirm the first-run download. |
-| macOS, Intel | `SubMintAI-0.1.0-macos-x64.dmg` | Open the DMG and drag **SubMintAI** into **Applications**. | Open the app and confirm the first-run download. |
-| Linux x86-64 | `SubMintAI-0.1.0-linux-x86_64.tar.gz` | Extract to a writable folder, enter `SubMintAI-0.1.0`, and run `bash install.sh`. | Run `.submint/bin/submint gui`. |
+| Windows x64 | `SubMintAI-0.1.1-windows-x64.exe` | Run the Inno Setup installer and choose a writable folder. | Open **SubMintAI** from the Start menu. |
+| macOS, Apple silicon | `SubMintAI-0.1.1-macos-arm64.dmg` | Open the DMG and drag **SubMintAI** into **Applications**. | Open the app and confirm the first-run download. |
+| macOS, Intel | `SubMintAI-0.1.1-macos-x64.dmg` | Open the DMG and drag **SubMintAI** into **Applications**. | Open the app and confirm the first-run download. |
+| Linux x86-64 | `SubMintAI-0.1.1-linux-x86_64.tar.gz` | Extract to a writable folder, enter `SubMintAI-0.1.1`, and run `bash install.sh`. | Run `.submint/bin/submint gui`. |
 
-**Installation needs internet access.** On Windows the installer downloads dependencies to the selected folder (default `%LOCALAPPDATA%\Programs\SubMintAI`). On macOS the first launch downloads dependencies to `~/Library/Application Support/SubMintAI/0.1.0`. Use that folder for terminal commands. If setup fails, check `install.log` there.
+**Installation needs internet access.** On Windows the installer downloads dependencies to the selected folder (default `%LOCALAPPDATA%\Programs\SubMintAI`). On macOS the first launch downloads dependencies to `~/Library/Application Support/SubMintAI/0.1.1`. Use that folder for terminal commands. If setup fails, check `install.log` there.
 
 SubMintAI creates a private `.submint` environment. It uses a compatible native Python 3.10–3.12 when available. Otherwise, it uses `uv` to fetch Python 3.11, downloading and verifying `uv` first if needed. On macOS and Linux, this fallback needs `curl`, `tar`, and `sha256sum` or `shasum`. Keep a separate installation for each platform and architecture.
 
-**Source and headless installs.** From a source checkout, run `.\install.cmd` in Windows PowerShell or `bash install.sh` on macOS/Linux. For the [CLI](#command-line) and [MCP server](#mcp) without Qt, add `--cli-only` to the source install command or run `bash install.sh --cli-only` in the extracted Linux release. Rerun without that flag to add the desktop app, then [activate the environment](#command-line) and run `submint gui`.
+**Source and headless installs.** From a source checkout, run `.\install.cmd` in Windows PowerShell or `bash install.sh` on macOS/Linux. For the [CLI](#command-line) without Qt, add `--cli-only` to the source install command or run `bash install.sh --cli-only` in the extracted Linux release. Rerun without that flag to add the desktop app, then [activate the environment](#command-line) and run `submint gui`.
 
 The **Interface** setting at the top right defaults to **System**. Chinese systems use Simplified Chinese and all other systems use English. You can switch to 简体中文 or English at any time. The app saves your choice independently of the subtitle language.
 
@@ -169,7 +169,7 @@ The source language, translation language, and interface language are independen
 
 - In the **desktop app**, click **Import glossary**, choose `french.json`, then select French as the second line under **Subtitles**.
 - In the **CLI**, use `--language bilingual-fr` directly. A glossary is optional. Replace `fr` with another supported code such as `es` for Spanish or `ja` for Japanese.
-- When starting the **MCP server**, enable translation and add `--library` with the absolute path to `french.json`. The client can then request `bilingual-fr` alongside the built-in Chinese and English options.
+- With the [Agent Skill](#agent-skill), specify the video and target language. To use a glossary, name its file as well. The agent needs your permission to send subtitle text for external translation.
 
 ### Add domain terminology
 
@@ -286,38 +286,37 @@ Use 1-based positions after `submint queue --name lessons`. For example, `move 2
 | `SUBMINT_CPU_ONLY` | Set to `1` to force CPU recognition in either engine. |
 | `PYVIDEOTRANS_HOME` | Optional pyVideoTrans root directory. SubMintAI can use the tools in its `ffmpeg/` subfolder. Leave unset when using the system `PATH`. |
 
-## MCP
+## Agent Skill
 
-Use the local stdio server with an MCP client. Each connection runs one video at a time. Choose an existing media folder for `--root` and grant access only to files you want the client to process. Replace all example paths with absolute paths. This configuration works with clients that use an `mcpServers` object.
+The SubMintAI Skill lets Codex or Claude Code run the local CLI directly. There is no background service.
 
-```json
-{
-  "mcpServers": {
-    "submint": {
-      "command": "/absolute/SubMintAI-0.1.0/.submint/bin/python",
-      "args": [
-        "/absolute/SubMintAI-0.1.0/app/submint.py",
-        "mcp", "--root", "/absolute/media"
-      ]
-    }
-  }
-}
-```
+### One-click desktop install
 
-On Windows, use `C:/SubMintAI-0.1.0/.submint/Scripts/python.exe` as `command`, `C:/SubMintAI-0.1.0/app/submint.py` as the first argument, and a media folder such as `D:/Media`. No shell activation is needed.
+Click **Install CLI + Skill** at the top of the main window to install the `submint` command and the Codex Skill for your account. For Claude Code, open the arrow beside the button and choose **Claude Code**. Both options reuse the app's Python environment without downloading dependencies again.
 
-The example permits source-only output. To recognize speech without an existing subtitle file, add `--model-dir` and the absolute path to a local Whisper model folder to `args`. You can also supply `--library` and an absolute glossary path. Each flag and value must be a separate array entry.
+Windows adds only the application's `.submint\commands` folder to your user PATH. macOS and Linux use `~/.local/bin/submint` and update your shell startup file if needed. The installer backs up existing settings before changing them. Restart your terminal, run `submint --version`, and reopen your agent. On Windows, sign out and back in if the command remains unavailable.
 
-**Translation is disabled by default.** To authorize the service to send subtitle text for translation and proofreading, add `--allow-translation`. You may also set `--ai-cli codex` and `--ai-model MODEL` using a supported model ID. These settings apply to the whole connection.
+### Install from a terminal
 
-| Tool | Usage |
-| --- | --- |
-| `generate` | Start a job. Only `video` is required. Optional fields are `source_subtitles`, `output` (folder), `format` (`ass` or `srt`), `delivery` (`standalone` or `mkv`), `source_language` and `language`. Use paths relative to the media root. |
-| `status` | Poll for progress and the final output path. |
-| `pause` | Request a pause, then wait for `status` to report `paused`. |
-| `resume` | Continue a paused job or retry a failed job on this connection. |
+1. Clone the [source repository](https://github.com/dakun666/SubMintAI) and open the `SubMintAI` folder in a terminal.
+2. Run `.\install.cmd --cli-only` on Windows or `bash install.sh --cli-only` on macOS/Linux. Omit `--cli-only` if you also want the desktop app.
+3. [Activate the environment](#command-line) in that source folder and choose one installation command.
 
-For example, call `generate` with `{"video":"talk.mp4","source_subtitles":"talk.en.srt","format":"srt","output":"out"}`. The default `language` is `en` (source only). With translation enabled, choose `bilingual` for Chinese or `bilingual-en` for English. To add French, append `"--library", "/absolute/french.json"` to the server arguments using the [language glossary](#add-a-translation-language) above, then set `"language":"bilingual-fr"` in `generate`. Keep the connection open while work runs.
+| Destination | Command | Installed folder |
+| --- | --- | --- |
+| Codex (default) | `submint skill install` | `~/.agents/skills/submint` |
+| Claude Code | `submint skill install --agent claude` | `~/.claude/skills/submint` |
+| Custom skills directory | `submint skill install --dir PATH` | `PATH/submint` |
+
+These commands install only the Skill. Add `--with-cli` to install the CLI for your account too, as in `submint skill install --with-cli --agent claude`.
+
+For `--dir`, pass the parent directory where your agent looks for skills. The installer records the absolute paths to the local Python interpreter and `app/submint.py` in your personal Skill. Keep that checkout in place. If you move it, reinstall the Skill. The installer leaves differing content untouched, so back up and review any existing copy before replacing it.
+
+In your agent, try a request like this.
+
+> Use the SubMintAI Skill to process only `talk.mp4` with `talk.en.srt` as the source. Save a source-only SRT in `out/`. Skip translation.
+
+**The Skill adds no sandbox.** The agent runs commands with its existing permissions. It should process only media you explicitly specify and must obtain your authorization before sending text to an external translation or proofreading service. See [privacy and recovery](#progress-recovery-and-privacy) for what may be sent.
 
 ## Development and feedback
 
@@ -325,7 +324,7 @@ The following commands require a Git checkout. Run the full installer, activate 
 
 ```sh
 python -m unittest discover -s tests
-python scripts/package_release.py --ref HEAD --version 0.1.0
+python scripts/package_release.py --ref HEAD --version 0.1.1
 ```
 
 The optional Windows launcher starts the GUI using the repository’s `.submint` environment. If the .NET Framework C# compiler is installed, build it from the repository root.

@@ -2,9 +2,9 @@
 
 [English](README.md) · 简体中文
 
-SubMintAI 支持在 Windows、macOS 和 Linux 上生成字幕，可通过桌面应用、命令行或本地 MCP 客户端使用。可以仅保留原文，也可以在第二行显示译文。默认提供中文和英文，其他语言可通过[语言领域库](#添加翻译语言)扩展。可导出独立的 ASS、SRT 文件，或把字幕作为可开关的轨道封装到新 MKV 中。
+SubMintAI 支持在 Windows、macOS 和 Linux 上生成字幕，可使用桌面应用或命令行，也可让智能体通过 [Agent Skill](#agent-skill) 直接调用命令行。可以仅保留原文，也可以在第二行显示译文。默认提供中文和英文，其他语言可通过[语言领域库](#添加翻译语言)扩展。可导出独立的 ASS、SRT 文件，或把字幕作为可开关的轨道封装到新 MKV 中。
 
-[下载 v0.1.0](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0) · [快速开始](#快速开始) · [领域库](#领域库) · [命令行](#命令行) · [MCP](#mcp) · [反馈问题](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
+[下载 v0.1.1](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.1) · [快速开始](#快速开始) · [领域库](#领域库) · [命令行](#命令行) · [Agent Skill](#agent-skill) · [反馈问题](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
 
 **原文识别在本机运行，中英文翻译和自动校对共用所选的 AI CLI 和模型。** 仅生成原文时无需安装或登录 AI CLI。有现成原文字幕时可以跳过音频提取和语音识别。
 
@@ -20,20 +20,20 @@ SubMintAI 支持在 Windows、macOS 和 Linux 上生成字幕，可通过桌面�
 
 ### 1. 安装并启动
 
-在 [v0.1.0 发布页](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0) 下载对应平台的安装包，打开前对照 `SHA256SUMS` 核验文件的 SHA-256。
+桌面应用可在 [v0.1.1 发布页](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.1) 下载对应平台的安装包，打开前对照 `SHA256SUMS` 核验文件的 SHA-256。
 
 | 平台 | 安装包 | 首次安装 | 启动桌面应用 |
 | --- | --- | --- | --- |
-| Windows x64 | `SubMintAI-0.1.0-windows-x64.exe` | 运行 Inno Setup 安装程序，选择当前用户可写的目录。 | 从开始菜单打开 SubMintAI。 |
-| macOS，Apple 芯片 | `SubMintAI-0.1.0-macos-arm64.dmg` | 打开 DMG，把 SubMintAI 拖入「应用程序」。 | 打开应用，首次运行时确认下载依赖。 |
-| macOS，Intel 芯片 | `SubMintAI-0.1.0-macos-x64.dmg` | 打开 DMG，把 SubMintAI 拖入「应用程序」。 | 打开应用，首次运行时确认下载依赖。 |
-| Linux x86-64 | `SubMintAI-0.1.0-linux-x86_64.tar.gz` | 解压到可写目录，进入 `SubMintAI-0.1.0` 后运行 `bash install.sh`。 | 运行 `.submint/bin/submint gui`。 |
+| Windows x64 | `SubMintAI-0.1.1-windows-x64.exe` | 运行 Inno Setup 安装程序，选择当前用户可写的目录。 | 从开始菜单打开 SubMintAI。 |
+| macOS，Apple 芯片 | `SubMintAI-0.1.1-macos-arm64.dmg` | 打开 DMG，把 SubMintAI 拖入「应用程序」。 | 打开应用，首次运行时确认下载依赖。 |
+| macOS，Intel 芯片 | `SubMintAI-0.1.1-macos-x64.dmg` | 打开 DMG，把 SubMintAI 拖入「应用程序」。 | 打开应用，首次运行时确认下载依赖。 |
+| Linux x86-64 | `SubMintAI-0.1.1-linux-x86_64.tar.gz` | 解压到可写目录，进入 `SubMintAI-0.1.1` 后运行 `bash install.sh`。 | 运行 `.submint/bin/submint gui`。 |
 
-**安装需要联网。** Windows 安装程序将依赖下载到所选目录，默认为 `%LOCALAPPDATA%\Programs\SubMintAI`。macOS 首次打开时将依赖下载到 `~/Library/Application Support/SubMintAI/0.1.0`。在终端中使用这个目录，安装失败时可查看其中的 `install.log`。
+**安装需要联网。** Windows 安装程序将依赖下载到所选目录，默认为 `%LOCALAPPDATA%\Programs\SubMintAI`。macOS 首次打开时将依赖下载到 `~/Library/Application Support/SubMintAI/0.1.1`。在终端中使用这个目录，安装失败时可查看其中的 `install.log`。
 
 程序会创建独立的 `.submint` 环境，优先使用与当前架构匹配的 Python 3.10–3.12。找不到合适的 Python 时，脚本会通过 `uv` 下载 Python 3.11。如果本机没有 `uv`，脚本会先下载并校验它。macOS 和 Linux 在此情况下需要 `curl`、`tar` 和 `sha256sum` 或 `shasum`。不同平台和架构请分别安装。
 
-**源码安装与无桌面环境。** 在源码目录中，Windows 用 PowerShell 运行 `.\install.cmd`，macOS 或 Linux 运行 `bash install.sh`。只需[命令行](#命令行)和 [MCP 服务](#mcp) 时，给源码安装命令加上 `--cli-only`，或在解压后的 Linux 发布包中运行 `bash install.sh --cli-only`，即可跳过 Qt。以后需要桌面应用时，去掉该参数重新安装，[激活环境](#命令行)后运行 `submint gui`。
+**源码安装与无桌面环境。** 在源码目录中，Windows 用 PowerShell 运行 `.\install.cmd`，macOS 或 Linux 运行 `bash install.sh`。只需[命令行](#命令行)时，给源码安装命令加上 `--cli-only`，或在解压后的 Linux 发布包中运行 `bash install.sh --cli-only`，即可跳过 Qt。以后需要桌面应用时，去掉该参数重新安装，[激活环境](#命令行)后运行 `submint gui`。
 
 右上角「界面语言」默认跟随系统。中文系统使用简体中文，其他系统使用英文。可随时切换为简体中文或 English，设置自动保存，不影响字幕语言。
 
@@ -169,7 +169,7 @@ Linux 用户可按照 [faster-whisper GPU 安装说明](https://github.com/SYSTR
 
 - 在**桌面应用**中点击「导入领域库」，选择 `french.json`，然后在「字幕内容」中选择原文加法语。
 - 在**命令行**中直接使用 `--language bilingual-fr`，无需领域库。可将 `fr` 替换为其他支持的语言代码，如西班牙语 `es` 或日语 `ja`。
-- 启动 **MCP 服务**时允许翻译，并用 `--library` 指定 `french.json` 的绝对路径。客户端即可在默认的中英文选项之外选择 `bilingual-fr`。
+- 使用 [Agent Skill](#agent-skill) 时，指定视频和目标语言。如果还要使用领域库，请一并指定文件。向外部服务发送字幕进行翻译需要你的授权。
 
 ### 添加领域术语
 
@@ -286,38 +286,37 @@ submint queue --name lessons run
 | `SUBMINT_CPU_ONLY` | 设为 `1` 可让两种识别引擎都使用 CPU。 |
 | `PYVIDEOTRANS_HOME` | 可选的 pyVideoTrans 根目录，可从其 `ffmpeg/` 子目录读取工具。直接使用系统 `PATH` 时无需设置。 |
 
-## MCP
+## Agent Skill
 
-在 MCP 客户端中配置本地 stdio 服务。每个连接同一时间只能处理一个视频。将 `--root` 指向已有的媒体文件夹，只让客户端访问需要处理的素材。以下示例适用于使用 `mcpServers` 配置的客户端，请将路径替换为本机绝对路径。
+Codex 或 Claude Code 可通过 SubMintAI Skill 直接运行本机命令行，无需常驻服务。
 
-```json
-{
-  "mcpServers": {
-    "submint": {
-      "command": "/absolute/SubMintAI-0.1.0/.submint/bin/python",
-      "args": [
-        "/absolute/SubMintAI-0.1.0/app/submint.py",
-        "mcp", "--root", "/absolute/media"
-      ]
-    }
-  }
-}
-```
+### 从桌面应用一键安装
 
-Windows 上将 `command` 改为 `C:/SubMintAI-0.1.0/.submint/Scripts/python.exe`，首个参数改为 `C:/SubMintAI-0.1.0/app/submint.py`，媒体目录可用 `D:/Media`。无需在终端激活环境。
+点击主窗口顶部的 **安装 CLI + Skill**，即可为当前用户安装 `submint` 命令和 Codex Skill。要安装到 Claude Code，点击按钮右侧的箭头，选择 **Claude Code**。安装复用桌面应用的 Python 环境，不会重复下载依赖。
 
-示例只允许输出原文。没有原文字幕时，给 `args` 添加 `--model-dir` 和本地 Whisper 模型目录的绝对路径。也可添加 `--library` 和领域库文件的绝对路径。每个选项及其值各占一个数组元素。
+Windows 只将应用的 `.submint\commands` 目录加入用户 PATH。macOS 和 Linux 使用 `~/.local/bin/submint`，必要时更新当前用户的 Shell 启动文件。已有配置在修改前会备份。重启终端后运行 `submint --version` 验证，再重新打开智能体。若 Windows 终端仍找不到命令，请注销后重新登录。
 
-**默认关闭翻译。** 如允许服务发送字幕文本进行翻译和校对，可添加 `--allow-translation`。还可通过 `--ai-cli codex` 和 `--ai-model MODEL` 指定工具和可用模型 ID。这些配置对整个连接生效。
+### 从命令行安装
 
-| 工具 | 用法 |
-| --- | --- |
-| `generate` | 启动任务。只有 `video` 必填，可选 `source_subtitles`、`output`（目录）、`format`（`ass` 或 `srt`）、`delivery`（`standalone` 或 `mkv`）、`source_language`、`language`。路径相对于媒体根目录。 |
-| `status` | 查询进度和最终输出路径。 |
-| `pause` | 请求暂停，等待 `status` 返回 `paused`。 |
-| `resume` | 在当前连接中继续暂停的任务或重试失败的任务。 |
+1. 克隆[源码仓库](https://github.com/dakun666/SubMintAI)，在终端中进入 `SubMintAI` 目录。
+2. Windows 运行 `.\install.cmd --cli-only`，macOS 或 Linux 运行 `bash install.sh --cli-only`。如果还需要桌面应用，去掉 `--cli-only`。
+3. 在该源码目录中[激活环境](#命令行)，然后选择下表中的一条安装命令。
 
-例如，调用 `generate` 时传入 `{"video":"talk.mp4","source_subtitles":"talk.en.srt","format":"srt","output":"out"}`。`language` 默认为 `en`（仅原文），允许翻译后可选 `bilingual` 添加中文或 `bilingual-en` 添加英文。要增加法语，请按上面的[语言领域库](#添加翻译语言)示例，在服务启动参数中追加 `"--library", "/absolute/french.json"`，再给 `generate` 传入 `"language":"bilingual-fr"`。任务运行期间请保持连接。
+| 安装目标 | 命令 | 安装目录 |
+| --- | --- | --- |
+| Codex（默认） | `submint skill install` | `~/.agents/skills/submint` |
+| Claude Code | `submint skill install --agent claude` | `~/.claude/skills/submint` |
+| 自定义目录 | `submint skill install --dir PATH` | `PATH/submint` |
+
+以上命令只安装 Skill。加上 `--with-cli` 可同时安装当前用户的 CLI 命令。例如 `submint skill install --with-cli --agent claude`。
+
+`--dir` 后填写智能体查找 Skills 的父目录。安装程序会把本机 Python 解释器和 `app/submint.py` 的绝对路径写入个人 Skill。请保留该源码目录，移动后需要重新安装 Skill。安装程序遇到内容不同的已有文件时不会覆盖，请先备份并核对差异。
+
+可以这样向智能体提出请求。
+
+> 使用 SubMintAI Skill，只处理 `talk.mp4`，指定 `talk.en.srt` 为原文字幕。在 `out/` 中生成仅原文 SRT，跳过翻译。
+
+**Skill 不提供额外沙箱。** 智能体沿用自身已有的命令执行权限，只应处理你明确指定的媒体。向外部服务发送文本进行翻译或校对前，必须得到你的授权。可能发送的内容详见[进度、恢复与隐私](#进度恢复与隐私)。
 
 ## 开发与反馈
 
@@ -325,7 +324,7 @@ Windows 上将 `command` 改为 `C:/SubMintAI-0.1.0/.submint/Scripts/python.exe`
 
 ```sh
 python -m unittest discover -s tests
-python scripts/package_release.py --ref HEAD --version 0.1.0
+python scripts/package_release.py --ref HEAD --version 0.1.1
 ```
 
 可选的 Windows 启动器会从仓库根目录的 `.submint` 启动 GUI。在有 .NET Framework C# 编译器的 Windows 系统上，可以在仓库根目录编译。

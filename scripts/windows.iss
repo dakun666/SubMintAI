@@ -1,5 +1,5 @@
 ; Compile the extracted Windows package with ISCC /DSourceDir=... /DOutputDir=...
-#define Version "0.1.0"
+#define Version "0.1.1"
 
 [Setup]
 AppId=SubMintAI

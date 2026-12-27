@@ -2,7 +2,7 @@
 # Finder starts the app with a minimal PATH and a read-only bundle.
 set -eu
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
-base="$HOME/Library/Application Support/SubMintAI/0.1.0"
+base="$HOME/Library/Application Support/SubMintAI/0.1.1"
 resources="$(cd "$(dirname "$0")/../Resources" && pwd)"
 mkdir -p "$base"
 cd "$base"

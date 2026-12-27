@@ -19,7 +19,7 @@ from runtime_install import install_runtime
 from runtime_io import atomic_json
 from subtitle_library import load_library, validate_model
 
-VERSION = '0.1.0'
+VERSION = '0.1.1'
 
 
 def emit(data):
