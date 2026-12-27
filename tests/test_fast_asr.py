@@ -64,7 +64,7 @@ class SubtitleCues(unittest.TestCase):
         gpu = Mock()
         gpu.transcribe.side_effect = RuntimeError("cublas not found")
         with patch('fast_asr._audio', return_value=audio), patch('fast_asr.MODEL') as model, \
-                patch.dict(os.environ, SUBMINT_CPU_ONLY='0'), patch('fast_asr.check', return_value=''), \
+                patch.object(os, 'environ', dict(os.environ, SUBMINT_CPU_ONLY='0')), patch('fast_asr.check', return_value=''), \
                 patch('ctranslate2.get_supported_compute_types', return_value={'int8'}), \
                 patch('faster_whisper.WhisperModel', side_effect=[gpu, cpu]) as load, \
                 patch('fast_asr.atomic_json'), patch.object(Path, 'exists', return_value=False):
@@ -75,7 +75,7 @@ class SubtitleCues(unittest.TestCase):
             self.assertEqual(load.call_args.kwargs['compute_type'], 'int8')
 
     def test_forced_cpu_without_int8(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SUBMINT_CPU_ONLY='1'), \
+        with tempfile.TemporaryDirectory() as tmp, patch.object(os, 'environ', dict(os.environ, SUBMINT_CPU_ONLY='1')), \
                 patch('fast_asr.check', side_effect=AssertionError), \
                 patch('ctranslate2.get_supported_compute_types', return_value={'float32'}), \
                 patch('fast_asr._audio',return_value=[(0,np.zeros(RATE),1)]), \

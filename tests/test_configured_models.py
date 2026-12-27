@@ -17,7 +17,7 @@ class ConfiguredModels(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         patch.object(Path, 'home', return_value=self.home).start()
-        patch.dict(os.environ, {}, clear=True).start()
+        patch.object(os, 'environ', {}).start()
         self.run = patch.object(models.subprocess, 'run').start()
         self.addCleanup(patch.stopall)
 

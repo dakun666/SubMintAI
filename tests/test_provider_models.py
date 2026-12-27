@@ -17,7 +17,7 @@ class ProviderModels(unittest.TestCase):
     def test_codex_catalog_and_fallback(self, run, _):
         data = dict(models=[dict(slug='visible', visibility='list'), dict(slug='hidden', visibility='hide'),
                             dict(slug='visible'), dict(slug='--flag'), dict(slug='custom-2'), None])
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, CODEX_HOME=folder):
+        with tempfile.TemporaryDirectory() as folder, patch.object(os, 'environ', dict(os.environ, CODEX_HOME=folder)):
             cache = Path(folder) / 'models_cache.json'
             cache.write_text(json.dumps(dict(models=[dict(slug='cached')])), encoding='utf8')
             run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(data))
