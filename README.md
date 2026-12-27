@@ -1,16 +1,26 @@
 # SubMintAI
 
-SubMintAI 是一款 Windows 批量字幕工具。拖入视频或整个文件夹，选择仅原文、原文 + 中文或原文 + 英文，即可生成独立的 ASS、SRT 文件，也可以把字幕作为可开关的轨道封装到新 MKV 中。
+English · [简体中文](README.zh-CN.md)
 
-[快速开始](#快速开始) · [领域库](#领域库) · [命令行](#命令行) · [反馈问题](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
+SubMintAI is a batch subtitle tool for Windows. Drop in videos or folders to generate subtitles in the original language, with an optional second line in Chinese or English. Save separate ASS or SRT files, or add a switchable subtitle track to a new MKV.
 
-**原文识别在本机运行，中英文翻译和自动校对使用 Codex CLI。** 仅生成原文时无需登录 Codex。有现成原文字幕时可以跳过音频提取和语音识别。
+[Quick start](#quick-start) · [Glossaries](#glossaries) · [Command line](#command-line) · [Report an issue](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
 
-## 快速开始
+**Speech recognition runs locally. Translation and automatic proofreading share your selected AI CLI and model.** Source-only output requires no AI CLI or sign-in. Existing source subtitles let you skip both audio extraction and speech recognition.
 
-### 1. 安装并启动
+| Feature | Tools |
+| --- | --- |
+| Local speech recognition | Whisper and FFmpeg |
+| GPU acceleration | CUDA and cuDNN |
+| Subtitle translation into Chinese or English | Any of the [six AI CLIs](#translation-and-proofreading) |
+| Automatic proofreading | The same [AI CLI and model](#translation-and-proofreading) as translation |
+| Embedding subtitles in MKV | FFmpeg and ffprobe |
 
-准备 Windows 10 或 11、Git、Python 3.10 或 3.11 和 [FFmpeg](https://ffmpeg.org/download.html)。将包含 `ffmpeg.exe` 和 `ffprobe.exe` 的目录加入 `PATH`，然后在 PowerShell 中运行以下命令。
+## Quick start
+
+### 1. Install and launch
+
+Use Windows 10 or 11, Git, Python 3.10 or 3.11, and [FFmpeg](https://ffmpeg.org/download.html). Add the folder containing `ffmpeg.exe` and `ffprobe.exe` to `PATH`, then run these commands in PowerShell.
 
 ```powershell
 git clone https://github.com/dakun666/SubMintAI.git
@@ -21,61 +31,80 @@ py -3.11 -m venv .submint
 .\.submint\Scripts\python.exe app\subtitle_gui.py
 ```
 
-如使用 Python 3.10，请将命令中的 `-3.11` 改为 `-3.10`。后续启动只需在仓库根目录运行最后一行。请把项目放在当前用户可写的目录中，程序会在项目下记录队列和缓存。
+For Python 3.10, replace `-3.11` with `-3.10`. To launch the app again, run just the last line from the repository root. Choose a writable location for the project because SubMintAI saves the queue and cache there.
 
-右上角「界面语言」默认跟随系统。中文系统使用简体中文，其他系统使用英文。可随时切换为简体中文或 English，设置自动保存，不影响字幕语言。
+The **Interface** setting at the top right defaults to **System**. Chinese systems use Simplified Chinese and all other systems use English. You can switch to 简体中文 or English at any time. The app saves your choice independently of the subtitle language.
 
-点击右上角「环境检测」可查看启动时的检测结果、安装说明并重新检测。修改系统 PATH 后请重启程序。
+Use **Dependencies** at the top right to review startup checks, open setup guides, and run the checks again. Restart the app after changing the system `PATH`.
 
-- FFmpeg 和 ffprobe 均需能运行。缺少任一工具时，不能提取音频或封装 MKV，已有原文字幕仍可生成外挂文件。
-- CUDA 检测会检查显卡、计算类型和 cuBLAS 12、cuDNN 9 运行库。不可用时自动使用 CPU。实际推理仍取决于模型和可用显存。
-- Codex CLI 仅检查命令是否存在，不检查登录和额度。缺少时无法在线翻译或校对，仍可输出原文、复用缓存或使用全部命中的整句表。
+- Both FFmpeg and ffprobe must work for audio extraction and MKV output. With existing source subtitles, you can still export sidecar files if either tool is missing.
+- The CUDA check covers the GPU, supported compute types, and the cuBLAS 12 and cuDNN 9 libraries. The app falls back to CPU if CUDA is unavailable. Inference also depends on the model and available GPU memory.
+- The AI CLI check looks for the command only. It cannot verify sign-in, model access, or quota. If the selected CLI is missing, you can still export source subtitles, reuse cached results, or use a phrase table that covers every cue.
 
-### 2. 选择字幕来源
+### 2. Choose the subtitle source
 
-| 你手上的素材 | 操作 |
+| What you have or need | What to do |
 | --- | --- |
-| 只有视频 | 点击「下载模型」自行选择型号，或用「导入模型」选择已有的本地模型目录。默认自动检测源语言，也可手动选择英语、日语、韩语、法语、德语、西班牙语或中文。 |
-| 视频和原文字幕 | 选中视频，点击「指定原文字幕」，选择 UTF-8 编码的 SRT 或 ASS。程序直接读取字幕文本和时间轴，导出时重新应用样式。 |
-| 需要翻译 | 安装并登录 [Codex CLI](https://developers.openai.com/codex/cli/)，确保 `codex.exe` 或 `codex.cmd` 在 `PATH` 中且支持 `codex exec`。翻译会使用当前账号额度。 |
+| Video only | Choose **Download model** to select a speech model, or **Import model** to pick an existing local model folder. Source language detection defaults to **Auto**. You can also select English, Japanese, Korean, French, German, Spanish, or Chinese. |
+| Video and source subtitles | Select the video, click **Set source subtitles**, and choose a UTF-8 SRT or ASS file. SubMintAI reads the text and timing and applies your styles on export. |
+| Translation | Choose a bilingual output and configure [one AI CLI](#translation-and-proofreading). |
 
-**仓库不附带模型，也没有预选型号。** 只有点击「下载模型」并选择型号后，程序才从 Hugging Face 下载对应的多语言模型。可选 tiny、base、small、medium、large-v2、large-v3 和 large-v3-turbo。下载到本机 `models/downloads/<型号>/`，校验成功后自动选中，该目录已被 Git 忽略。
+**No speech model is bundled or preselected.** The app downloads a multilingual model from Hugging Face only after you click **Download model** and select tiny, base, small, medium, large-v2, large-v3, or large-v3-turbo. It saves the model in `models/downloads/<model>/`, which Git ignores, and selects it after validation.
 
-**手动导入**需要使用 CTranslate2 格式的 Whisper 模型，例如 [faster-whisper-small](https://huggingface.co/Systran/faster-whisper-small)。下载完整的多语言模型目录，保留 `model.bin`、`config.json`、`tokenizer.json` 以及随附词表和配置。不能直接导入 GGUF 或原版 Whisper 的 `.pt` 文件。
+**Manual import** requires a CTranslate2 Whisper model such as [faster-whisper-small](https://huggingface.co/Systran/faster-whisper-small). Download the full multilingual model folder, including `model.bin`, `config.json`, `tokenizer.json`, and the supplied vocabulary and configuration files. GGUF and original Whisper `.pt` files cannot be imported directly.
 
-如果有多个音轨，识别使用第一条音轨。自动检测会沿用首个音频片段的语言。如果片头有较长音乐或包含多种语言，建议指定主要语言。
+If the video has multiple audio tracks, recognition uses the first one. Auto detection reuses the language from the first audio segment. For long musical introductions or multilingual recordings, select the main language manually.
 
-**批量匹配原文**时，以 `lesson.mp4` 为例，自动模式会查找 `lesson.en.srt`、`lesson.eng.srt` 或 `lesson.orig.srt` 等同名文件，也支持 ASS。指定日语时匹配 `.ja`，英语兼容 `.en` 和 `.eng`，中文使用 `.orig`，避免误读已生成的 `.zh` 译文。手动指定的文件优先。
+**Batch matching** looks for source files next to each video. For `lesson.mp4`, Auto checks `lesson.en.srt`, `lesson.eng.srt`, and `lesson.orig.srt`, as well as their ASS equivalents. Japanese uses `.ja`, English accepts `.en` or `.eng`, and Chinese uses `.orig` to avoid picking up generated `.zh` translations. A manually selected file takes priority.
 
-### 3. 批量生成
+#### Translation and proofreading
 
-1. 拖入视频或文件夹。文件夹会递归扫描子目录。可用「上移」「下移」调整处理顺序。
-2. 选择字幕内容、格式和输出方式。默认生成仅原文外挂 ASS。保存目录留空时，字幕跟随各自的视频。
-3. 点击「开始生成」。展开任务可以查看每一步的进度、耗时和缓存复用情况。完成后点击「打开输出目录」。
+**AI CLI** and **AI model** appear only when you select **Source + Chinese** or **Source + English**. Install one of the tools below, configure access to a model, and make sure Windows can find the command on `PATH`. Translation and proofreading may use your account quota.
 
-| 字幕内容 | 命令行参数 | 行为 |
+| AI CLI | Windows command | `--ai-cli` value |
 | --- | --- | --- |
-| 仅原文 | `--language en` | 保留源语言，不调用翻译。 |
-| 原文 + 中文 | `--language bilingual` | 原文在上，简体中文在下。源语言为中文时此项置灰。 |
-| 原文 + 英文 | `--language bilingual-en` | 原文在上，英文在下。源语言为英语时此项置灰。 |
+| [Codex CLI](https://developers.openai.com/codex/cli/) (default) | `codex` with `codex exec` support | `codex` |
+| [Claude Code](https://code.claude.com/docs/en/setup) | `claude` | `claude` |
+| [Gemini CLI](https://geminicli.com/docs/get-started/installation/) | `gemini` | `gemini` |
+| [Cursor CLI](https://prod.cursor.com/blog/cli) | `agent` or `cursor-agent` | `cursor` |
+| [OpenCode](https://opencode.ai/docs/cli/) | `opencode` | `opencode` |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | `dsh` | `deepseek` |
 
-切换源语言后，如果当前双语选项不可用，会切回「仅原文」。自动识别时两个双语选项都可选，按视频分别判断。同语时只导出原文。没有语言标记的现成字幕建议手动指定源语言。
+Select the installed CLI. Under **AI model**, use the CLI default, choose a suggestion, or enter a supported model ID. OpenCode uses [`provider/model` IDs](https://opencode.ai/docs/models). For Cursor, confirm the command points to Cursor Agent. The suggestions are examples. Account access and installed versions determine which IDs work.
 
-| 输出 | 适合的用途 |
+**DeepSeek Harness** uses the model set in its [headless profile](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md). Configure model access in DSH before starting SubMintAI. The standard headless profile reads `DEEPSEEK_API_KEY` from the environment. A browser sign-in alone is insufficient. Leave `--ai-model` unset because this profile has no per-run model flag.
+
+SubMintAI remembers each CLI’s model choice separately. Translation and proofreading share the selected CLI and model. Speech recognition uses a separate local Whisper model.
+
+### 3. Generate subtitles in batches
+
+1. Drag in videos or folders. The app scans subfolders recursively. Use **Up** and **Down** to reorder jobs.
+2. Choose the subtitle languages, format, and output type. The default is a source-only ASS sidecar. Leave **Save to** blank to save each result beside its video.
+3. Click **Start**. Expand a job to see progress, elapsed time, and cache reuse for each step. When it finishes, click **Open output folder**.
+
+| Subtitles | Command-line option | Behavior |
+| --- | --- | --- |
+| Source only | `--language en` | Keeps the original language and skips translation. |
+| Source + Chinese | `--language bilingual` | Source above Simplified Chinese. Disabled for Chinese sources. |
+| Source + English | `--language bilingual-en` | Source above English. Disabled for English sources. |
+
+Changing the source language resets an incompatible bilingual choice to **Source only**. In Auto mode, both bilingual options are available. The app checks each video separately and exports only the source when the languages match. For existing subtitles without a language tag, select the source language manually.
+
+| Output | When to use it |
 | --- | --- |
-| 外挂 ASS | 调整字体、字号、位置或双语样式。双语时第二行译文字号应小于原文字号。 |
-| 外挂 SRT | 只保留字幕文本和时间轴，方便跨播放器或后续编辑。 |
-| 内挂 MKV | 复制原画和全部音轨，加入一条默认显示的新字幕轨。原字幕轨、封面和数据轨不带入新文件。如果无法直接封装，任务会报错，不会自动转码。 |
+| ASS sidecar | Customize font, size, placement, and bilingual styling. The translated second line must use a smaller font than the source. |
+| SRT sidecar | Keep just the text and timing for broad player compatibility or later editing. |
+| New MKV | Copy the original video and all audio tracks, adding one subtitle track enabled by default. Existing subtitle, cover art, and data tracks are omitted. If stream copying fails, the job reports an error without re-encoding. |
 
-原视频保持不变。已有同名文件内容不同时，新成品会追加编号。内挂需要足够空间写入一个完整的新视频。
+The original video stays intact. When a file with the same name has different contents, the app adds a number to the new filename. MKV output requires enough free space for a complete new video.
 
-## 领域库
+## Glossaries
 
-日常视频选择「通用」。赛车解说可选择「内置 F1」。也可参考 [F1 示例库](libraries/f1.json)，将下面的内容保存为 UTF-8 JSON 文件，再点击「导入领域库」。
+Use **General** for everyday videos or **F1 (built-in)** for racing commentary. To create your own glossary, see the [F1 example](libraries/f1.json) or save the following as UTF-8 JSON and click **Import glossary**.
 
 ```json
 {
-  "name": "车站广播",
+  "name": "Station announcements",
   "domain": "general",
   "hotwords": ["Shinjuku", "Yamanote Line"],
   "terms": {
@@ -87,73 +116,76 @@ py -3.11 -m venv .submint
 }
 ```
 
-`name` 必填，`domain` 默认为 `general`，也可设为 `f1`。以下三项至少填写一项。术语和整句映射用于中文翻译，识别热词适用于所有输出模式。
+`name` is required. `domain` defaults to `general` and also accepts `f1`. Include at least one field from the table below. Terms and phrases apply to Chinese translation. Hotwords work in all output modes.
 
-| 字段 | 用途 | 使用建议 |
+| Field | Purpose | Tips |
 | --- | --- | --- |
-| `hotwords` | 提示识别模型留意特定发音 | 总长不超过 240 个字符。只加入少量容易听错的词，过多可能干扰识别。 |
-| `terms` | 为翻译提供术语对照 | 适合人名、地名和技术词汇。仅匹配到的术语会随上下文提交，译法仍由语境决定。 |
-| `phrases` | 复用已经确认的整句译文 | 规范化原文空白后，按整句、大小写和标点精确匹配。命中后直接采用，跳过该句的翻译和复核。只收录跨语境含义稳定的句子。 |
+| `hotwords` | Help the speech model recognize specific words | Keep the total length within 240 characters. Include only a few frequently misheard words. Too many can reduce accuracy. |
+| `terms` | Suggest translations for names, places, and technical terms | Only matching terms accompany the context. The final wording depends on the sentence. |
+| `phrases` | Reuse approved translations of whole sentences | After whitespace normalization, matches must be exact, including case and punctuation. Matches bypass translation and proofreading. Include only phrases whose meaning stays consistent across contexts. |
 
-导入模型和领域库只记录路径，不复制文件。更改模型或识别热词会触发重新识别。只改译名或整句表时，可以复用已有识别结果。
+Importing a model or glossary saves only its path. Changing the speech model or hotwords triggers a new transcription. Editing just the terms or phrases lets you reuse an existing transcript.
 
-## 进度、恢复与隐私
+## Progress, recovery, and privacy
 
-- 视频按队列顺序处理。同一视频内，音频提取、识别和翻译可以并行，因此各步骤耗时相加可能大于实际总耗时。识别结束前的翻译进度为估算值。
-- 点击「暂停队列」可中断当前任务。重新打开程序会恢复未完成的队列，点击「继续生成」后复用有效的识别片段和译文。未完成的音频提取或 MKV 封装需要重做。
-- 自动校对会复核疑似漏译、数字遗漏和重复等问题。噪声、消音、多人抢话和口音仍可能导致错误。
-- 语音识别在本机执行。需要翻译时，字幕文本、相邻上下文、匹配的术语及待校对译文可能发送到当前 Codex 服务。如果同批仍有其他句子需要翻译，命中整句表的原文也可能作为上下文发送。处理敏感内容前请确认有权提交这些文本。
-- `control/subtitle-queue.json` 保存队列、设置和本地路径，`projects/fast-subtitles/` 保存任务缓存和中间结果。个人领域库可放在已忽略的 `libraries/local/` 目录。反馈问题时请先清除私人路径、字幕内容和凭据。
+- Videos run in queue order. Within a video, audio extraction, transcription, and translation can overlap, so individual step times may add up to more than the elapsed time. Translation progress is an estimate until transcription finishes.
+- Click **Pause** to stop the current job. Reopening the app restores unfinished jobs. Click **Resume** to reuse valid transcription segments and translations. Interrupted audio extraction and MKV muxing must restart.
+- Automatic proofreading checks for suspected omissions, missing numbers, and repetitions. Noise, muted speech, overlapping voices, and accents can still cause errors.
+- Speech recognition runs locally. Translation and proofreading may send subtitle text, nearby context, matched terms, and draft translations to the service configured in the selected AI CLI. When other cues in a batch need translation, even source lines matched by the phrase table may be included as context. Confirm you have permission to share sensitive text before processing it.
+- Translation and proofreading caches are separate for each AI CLI and model setting. Switching tools or model IDs still lets you reuse valid transcripts. Changing a CLI default outside SubMintAI does not invalidate the cache. Enter an explicit model ID where supported to keep different models separate.
+- `control/subtitle-queue.json` stores the queue, settings, and local paths. `projects/fast-subtitles/` stores job caches and intermediate files. Keep personal glossaries in the Git-ignored `libraries/local/` folder. Remove private paths, subtitles, and credentials before reporting an issue.
 
-## 命令行
+## Command line
 
-以下示例均在仓库根目录运行。将示例路径替换为本地素材路径。
+Run these examples from the repository root. Replace the sample paths with your local files.
 
 ```powershell
 $python = ".\.submint\Scripts\python.exe"
 
-# 仅输出日语原文 SRT，指定本地模型
+# Export Japanese source-only SRT with a local speech model
 & $python app\fast_subtitles.py lesson.mp4 --output out --source-language ja --language en --model-dir models\downloads\small --format srt
 
-# 使用现有英文字幕生成原文 + 中文双语 ASS
+# Create a bilingual ASS file from existing English subtitles with Chinese below
 & $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.en.srt --source-language en --language bilingual --format ass
 
-# 使用 F1 术语库，生成内挂原文 + 中文字幕的 MKV
+# Embed English and Chinese subtitles in a new MKV with the F1 glossary
 & $python app\fast_subtitles.py race.mp4 --output out --source-language en --language bilingual --model-dir models\downloads\medium --scene f1 --delivery mkv
 
-# 使用现有日语字幕生成原文 + 英文 SRT
-& $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.ja.srt --source-language ja --language bilingual-en --format srt
+# Use Claude Code to add English to existing Japanese subtitles in SRT format
+& $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.ja.srt --source-language ja --language bilingual-en --format srt --ai-cli claude
 
-# 查看全部选项
+# Show all options
 & $python app\fast_subtitles.py --help
 ```
 
-`--source-language` 指定源语言。出于兼容性，`--language en` 表示「仅原文」，不要求原文为英语。自定义领域库使用 `--library path\to\library.json`。
+`--source-language` sets the original language. For compatibility, `--language en` means source only, even for non-English material. Use `--library path\to\library.json` for a custom glossary.
 
-### 可选环境变量
+Choose an [`--ai-cli` value](#translation-and-proofreading) from the table above. The default is `codex`. Omit `--ai-model` to use the selected CLI’s default model. For example, add `--ai-cli gemini --ai-model flash` to a bilingual command to select Gemini CLI and its Flash model. Choose an ID that your CLI and account support. `--model-dir` sets only the local speech model.
 
-| 变量 | 用途 |
+### Optional environment variables
+
+| Variable | Purpose |
 | --- | --- |
-| `SUBTITLE_MODEL` | 可显式指定本地 Whisper 模型目录。未设置且没有原文字幕时，需先选择模型或传入 `--model-dir`。 |
-| `SUBTITLE_CUDA_DIR` | 包含兼容 CUDA 运行库的目录。识别优先使用可用的 CUDA 设备，无可用设备时使用 CPU。 |
-| `PYVIDEOTRANS_HOME` | 可选的 pyVideoTrans 根目录，可从其 `ffmpeg/` 子目录读取工具。直接使用系统 `PATH` 时无需设置。 |
+| `SUBTITLE_MODEL` | Path to a local Whisper model folder. If unset and no source subtitles are available, select a model in the app or pass `--model-dir`. |
+| `SUBTITLE_CUDA_DIR` | Folder containing compatible CUDA runtime libraries. Recognition prefers CUDA when available and falls back to CPU. |
+| `PYVIDEOTRANS_HOME` | Optional pyVideoTrans root directory. SubMintAI can use the tools in its `ffmpeg/` subfolder. Leave unset when using the system `PATH`. |
 
-## 开发与反馈
+## Development and feedback
 
-可选的 Windows 启动器会从仓库根目录的 `.submint` 启动 GUI。在有 .NET Framework C# 编译器的 Windows 系统上，可以在仓库根目录编译。
+The optional Windows launcher starts the GUI using the repository’s `.submint` environment. If the .NET Framework C# compiler is installed, build it from the repository root.
 
 ```powershell
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:SubMintAI.exe app\SubMintAI.cs
 ```
 
-运行自动测试需要 FFmpeg 和 ffprobe，无需下载识别模型或调用真实翻译服务。
+Automated tests require FFmpeg and ffprobe. They run without model downloads or live translation services.
 
 ```powershell
 .\.submint\Scripts\python.exe -m unittest discover -s tests
 ```
 
-开发前请阅读 [AGENTS.md](AGENTS.md)。提交 [Issue](https://github.com/dakun666/SubMintAI/issues) 时，请说明 Windows 和 Python 版本、所选模型、复现步骤和失败阶段。
+Read [AGENTS.md](AGENTS.md) before contributing. When [reporting an issue](https://github.com/dakun666/SubMintAI/issues), include the Windows and Python versions, the selected models, steps to reproduce, and the stage where the failure occurred.
 
-## 许可证
+## License
 
-SubMintAI 源码采用 [Apache License 2.0](LICENSE)。外部模型、第三方工具和依赖各自适用其原有许可证。分发时请核对所用版本和构建选项。
+SubMintAI source code is licensed under the [Apache License 2.0](LICENSE). External models, third-party tools, and dependencies retain their own licenses. Check the versions and build options before redistributing them.

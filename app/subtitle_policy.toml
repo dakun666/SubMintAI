@@ -1,0 +1,5 @@
+# Gemini CLI receives untrusted subtitle text. Translation requires no tools.
+[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 999

@@ -2,9 +2,9 @@
 import ctypes
 import json
 import os
-import shutil
 import subprocess
 
+from ai_cli import PROVIDERS, executable
 from subtitle_paths import CUDA_DIR, FF, PROBE
 
 
@@ -56,10 +56,10 @@ def check(name):
         return _version(name, PROBE)
     if name == 'cuda':
         return _cuda()
-    if name == 'codex':
-        return '' if shutil.which('codex.exe') or shutil.which('codex.cmd') else 'missing'
+    if name in PROVIDERS:
+        return '' if executable(name) else 'missing'
     raise ValueError(name)
 
 
 if __name__ == '__main__':
-    print(json.dumps({name: check(name) for name in ('ffmpeg', 'ffprobe', 'cuda', 'codex')}))
+    print(json.dumps({name: check(name) for name in ('ffmpeg', 'ffprobe', 'cuda', *PROVIDERS)}))

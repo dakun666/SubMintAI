@@ -3,9 +3,9 @@ import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pysubs2
 
@@ -47,15 +47,55 @@ class FastSubtitles(unittest.TestCase):
             self.assertEqual(target.read_text(),'keep')
 
     def test_translation_reuse_across_format_and_language(self):
-        with patch.object(f.subprocess, 'run') as run, patch.object(f.shutil,'which',return_value='codex.exe'):
+        with patch.object(f.subprocess, 'run') as run, patch.object(f,'command',return_value=['codex']) as command:
             run.return_value.returncode = 0
             run.return_value.stdout = '1|这圈进站。\n2|前翼受损。'
             ass = self.execute('--language','zh')
             srt = self.execute('--language','bilingual','--format','srt')
             self.assertEqual(run.call_count,1)
+            command.assert_called_once_with('codex','')
             self.assertEqual(pysubs2.load(ass['output'])[0].plaintext,'这圈进站。')
             self.assertEqual(pysubs2.load(srt['output'])[1].plaintext,'Front wing damage.\n前翼受损。')
             self.assertEqual(srt['steps'][1]['status'],'已复用')
+
+    def test_ai_provider_and_model_isolate_translation_proofreading_and_output(self):
+        self.source.write_text('1\n00:00:00,100 --> 00:00:01,500\nSignal [bleep] lost.\n','utf8')
+        with patch.object(f, 'command', side_effect=lambda *ai: list(ai)) as command, patch.object(f.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = '1|信号中断。'
+            for provider, model in [('codex',''), ('claude',''), ('claude','test-a'), ('claude','test-b'), ('gemini','test-b')]:
+                opts = ('--language','bilingual','--ai-cli',provider,'--ai-model',model)
+                self.assertEqual(self.execute(*opts)['stage'], '完成')
+                self.assertEqual(self.execute(*opts)['stage'], '已跳过')
+                self.assertEqual(self.execute(*opts,'--format','srt')['steps'][1]['status'], '已复用')
+                self.assertEqual(command.call_args_list, [call(provider,model)] * 2)
+                self.assertEqual([c.args[0] for c in run.call_args_list], [[provider,model]] * 2)
+                self.assertIn('现在只做校对', run.call_args.kwargs['input'])
+                command.reset_mock()
+                run.reset_mock()
+
+    def test_no_cli_for_original_or_same_language(self):
+        with patch.object(f,'command',side_effect=AssertionError):
+            for mode in ('en','bilingual-en'):
+                self.execute('--language',mode)
+                self.assertEqual(self.execute('--language',mode,'--ai-cli','claude','--ai-model','test')['stage'], '已跳过')
+
+    def test_ai_failure_reports_selected_provider_after_retry(self):
+        with patch.object(f, 'command', return_value=['gemini']), patch.object(f.time, 'sleep'), patch.object(f.subprocess, 'run') as run:
+            run.return_value.returncode = 7
+            with self.assertRaisesRegex(RuntimeError, f.PROVIDERS['gemini'] + ' 退出码 7'):
+                self.execute('--language','bilingual','--ai-cli','gemini')
+            self.assertEqual(run.call_count,2)
+            run.side_effect = f.subprocess.TimeoutExpired(['gemini'],200)
+            with self.assertRaisesRegex(RuntimeError, f.PROVIDERS['gemini'] + ' 请求超时'):
+                self.execute('--language','bilingual','--ai-cli','gemini')
+            self.assertEqual(run.call_count,4)
+
+    def test_reject_invalid_ai_options(self):
+        with redirect_stderr(io.StringIO()):
+            for flag, value in [('--ai-cli','unknown'), ('--ai-model','a&b')]:
+                with self.assertRaises(SystemExit):
+                    f.parser().parse_args(['video','--output','out',flag,value])
 
     def make_model(self):
         (self.folder/'model.bin').write_bytes(b'mock')
@@ -87,7 +127,7 @@ class FastSubtitles(unittest.TestCase):
                 progress(n,201)
                 yield dict(start=n, end=n+1, text=f'Lap {n}')
             progress(201,201)
-        def translate(job, first, texts, before, after, scene, target):
+        def translate(job, first, texts, before, after, scene, target, ai):
             return [s.replace('Lap','圈') for s in texts],False
         with patch.object(f,'transcribe',stream), patch.object(f,'translate',translate), patch.object(f,'MODEL',self.folder):
             self.make_model()
@@ -138,7 +178,7 @@ class FastSubtitles(unittest.TestCase):
         with patch.object(f, 'request_lines', return_value=(['Pit now.'],False)) as remote:
             event = self.execute(*opts,'--language','bilingual-en')
             self.assertEqual(remote.call_count, 1)
-            self.assertEqual(remote.call_args.args[-1], 'en')
+            self.assertEqual(remote.call_args.args[3], 'en')
             self.assertEqual(pysubs2.load(event['output'])[0].plaintext, '进站。\nPit now.')
 
     def test_detected_language_skips_translation_on_first_run_and_resume(self):
@@ -167,7 +207,7 @@ class FastSubtitles(unittest.TestCase):
         def reply(*args, **kwargs):
             output = 'Hello and welcome.' if kwargs['input'].startswith(f.EN_PROMPT) else '大家好。'
             return f.subprocess.CompletedProcess([], 0, stdout='1|' + output)
-        with patch.object(f.subprocess,'run',side_effect=reply) as run, patch.object(f.shutil,'which',return_value='codex.exe'):
+        with patch.object(f.subprocess,'run',side_effect=reply) as run, patch.object(f,'command',return_value=['codex']):
             zh = self.execute(*opts,'--language','bilingual','--format','srt')
             self.assertTrue(zh['output'].endswith('.zh-ja.srt'))
             self.assertEqual(pysubs2.load(zh['output'])[0].plaintext,'こんにちは。\n大家好。')

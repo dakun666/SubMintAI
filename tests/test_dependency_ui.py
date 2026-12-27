@@ -11,6 +11,7 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import subtitle_gui as gui
 import fast_subtitles as pipeline
+from dependency_ui import QDialog, TOOLS
 
 
 class DependencyGates(unittest.TestCase):
@@ -28,17 +29,31 @@ class DependencyGates(unittest.TestCase):
         self.addCleanup(self.w.deleteLater)
         self.w.add([self.video])
 
+    def test_only_selected_cli_counts_but_details_list_all(self):
+        w = self.w
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+        w.dependencies.apply(dict.fromkeys(TOOLS, '') | dict(claude='missing', gemini='missing', deepseek='missing'))
+        self.assertEqual(w.dependencies.text(), 'Selected tools ready')
+        w.ai_cli.setCurrentIndex(w.ai_cli.findData('deepseek'))
+        self.assertEqual(w.dependencies.text(), 'Dependencies · 1 unavailable')
+        with patch.object(QDialog, 'exec', return_value=QDialog.Rejected):
+            w.dependencies.details()
+        layout = w.findChild(QDialog).layout()
+        labels = [layout.itemAtPosition(i, 0).widget().text() for i in range(len(TOOLS))]
+        self.assertCountEqual(labels, ['FFmpeg', 'ffprobe', 'CUDA', 'Codex CLI', 'Claude Code',
+                                       'Gemini CLI', 'Cursor CLI', 'OpenCode', 'DeepSeek Harness (selected)'])
+
     def test_mkv_and_gpu_are_reenabled_after_recheck(self):
         w = self.w
         i = w.delivery.findData('mkv')
         w.delivery.setCurrentIndex(i)
-        w.dependencies.apply(dict(ffmpeg='missing', ffprobe='', cuda='runtime', codex='missing'))
+        w.dependencies.apply(dict.fromkeys(TOOLS, '') | dict(ffmpeg='missing', cuda='runtime', codex='missing'))
         self.assertFalse(w.delivery.model().item(i).isEnabled())
         self.assertFalse(w.start.isEnabled())
         self.assertEqual(w.process.processEnvironment().value('SUBMINT_CPU_ONLY'), '1')
         w.delivery.setCurrentIndex(w.delivery.findData('standalone'))
         self.assertTrue(w.start.isEnabled())
-        w.dependencies.apply(dict.fromkeys(('ffmpeg','ffprobe','cuda','codex'), ''))
+        w.dependencies.apply(dict.fromkeys(TOOLS, ''))
         self.assertTrue(w.delivery.model().item(i).isEnabled())
         self.assertFalse(w.process.processEnvironment().contains('SUBMINT_CPU_ONLY'))
 

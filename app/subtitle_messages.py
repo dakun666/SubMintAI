@@ -1,8 +1,15 @@
 """English display text for the worker's existing Chinese progress protocol."""
 import re
 
+from ai_cli import PROVIDERS
+
+_CLI = "(" + "|".join(map(re.escape, PROVIDERS.values())) + ")"
+
 
 _MESSAGES = {
+    'DeepSeek Harness 仅支持在 DSH 中配置模型': 'Set the model in DeepSeek Harness.',
+    'OpenCode 返回异常': 'Unexpected OpenCode response.',
+    '无法识别 OpenCode 版本': 'Cannot determine the OpenCode version.',
     '原文与译文语言相同，仅导出原文': 'Same language. Exported source only.',
     '已停止当前任务，点击「继续生成」复用有效缓存。': 'Stopped. Click Resume to reuse cached results.',
     '正在停止当前任务及其子进程…': 'Stopping the current job and its subprocesses…',
@@ -22,7 +29,6 @@ _MESSAGES = {
     '复制原画和音轨': 'Copying video and audio', '原画和音轨': 'Video and audio',
     '成品已校验': 'Output verified', '成品校验失败': 'Output verification failed.',
     '任务仍在运行，不能重复启动': 'This task is already running.',
-    '请安装并登录 Codex CLI，然后重新检测环境': 'Install and sign in to Codex CLI, then recheck dependencies.',
     **{f'请安装或修复 {name}，然后重新检测环境': f'Install or repair {name}, then recheck dependencies.'
        for name in ('ffmpeg', 'ffprobe', 'ffmpeg, ffprobe')},
     '没有中文译文': 'No Chinese translation returned.',
@@ -68,7 +74,10 @@ _DETAILS = (
     (r'原文字幕第 (\d+) 条时间或内容错误', r'Invalid timing or text in source cue \1.'),
     (r'译文行数不符 (\d+/\d+)', r'Translated line count mismatch: \1'),
     (r'第 (\d+) 条译文格式错误', r'Invalid translation format for cue \1.'),
-    (r'Codex 退出码 (-?\d+)，请检查登录、网络和额度', r'Codex exited with code \1. Check login, network and quota.'),
+    (rf'请安装并登录 {_CLI}，然后重新检测环境', r'Install and sign in to \1, then recheck dependencies.'),
+    (rf'{_CLI} 请求超时', r'\1 request timed out.'),
+    (rf'{_CLI} 退出码 (-?\d+)，请检查登录、网络和额度',
+     r'\1 exited with code \2. Check login, network and quota.'),
     (r'请选择完整的 CTranslate2 Whisper 模型目录，缺少 (.+)', r'Choose a complete CTranslate2 Whisper model folder. Missing: \1'),
     (r'模型配置格式错误 (.+)', r'Invalid model configuration: \1'),
     (r'术语库含重复键 (.+)', r'Duplicate glossary key: \1'),
@@ -110,6 +119,7 @@ def english_message(text: str) -> str:
     return text
 
 LABELS = {
+    'AI 模型': 'AI model',
     '跟随系统': 'System', '界面语言': 'Interface', '自动识别': 'Auto',
     '英语': 'English', '日语': 'Japanese', '韩语': 'Korean', '法语': 'French',
     '德语': 'German', '西班牙语': 'Spanish', '中文': 'Chinese',

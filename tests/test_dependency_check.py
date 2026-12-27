@@ -25,10 +25,12 @@ class DependencyChecks(unittest.TestCase):
         self.assertEqual(deps.check('ffprobe'), 'broken')
 
     @patch.object(deps.subprocess, 'run')
-    def test_codex_never_runs(self, run):
-        with patch.object(deps.shutil, 'which', side_effect=[None, 'codex.cmd', None, None]):
-            self.assertEqual(deps.check('codex'), '')
-            self.assertEqual(deps.check('codex'), 'missing')
+    def test_ai_commands_never_run(self, run):
+        for name in deps.PROVIDERS:
+            with patch.object(deps, 'executable', side_effect=['tool.cmd', None]) as find:
+                self.assertEqual(deps.check(name), '')
+                find.assert_called_once_with(name)
+                self.assertEqual(deps.check(name), 'missing')
         run.assert_not_called()
 
     def test_cuda_requires_both_dlls(self):

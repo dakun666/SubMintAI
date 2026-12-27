@@ -18,6 +18,7 @@ from runtime_io import atomic_json
 from subtitle_library import load_library, validate_model
 from subtitle_paths import MODEL
 from subtitle_messages import LABELS, english_message
+from ai_cli import MODELS as AI_MODELS, PROVIDERS, model_id
 from dependency_ui import Dependencies
 from download_model import MODELS, download_folder
 
@@ -181,6 +182,33 @@ class SubtitleWindow(QWidget):
             menu.addAction(name, lambda checked=False, size=name: self.download_model(size))
         download.setMenu(menu)
         row(options, QLabel('识别模型'), self.model, download, import_model, QLabel('领域库'), self.scene, import_library, None)
+        self.ai_cli = choice(PROVIDERS, prefs.get('ai_cli'))
+        self.ai_model = QComboBox()
+        self.ai_model.setEditable(True)
+        self.ai_model.setInsertPolicy(QComboBox.NoInsert)
+        self.ai_model.lineEdit().setClearButtonEnabled(True)
+        self.ai_model.setMinimumWidth(235)
+        self.ai_models = {}
+        saved = prefs.get('ai_models')
+        if isinstance(saved, dict):
+            for provider in PROVIDERS:
+                try:
+                    self.ai_models[provider] = model_id(saved.get(provider, ''))
+                except ValueError:
+                    continue
+        self.ai_cli.currentIndexChanged.connect(self.load_ai_models)
+        self.ai_cli.currentIndexChanged.connect(self.dependencies.render)
+        self.ai_model.editTextChanged.connect(self.remember_ai_model)
+        self.ai_settings = QWidget()
+        ai_layout = QHBoxLayout(self.ai_settings)
+        ai_layout.setContentsMargins(0, 0, 0, 0)
+        self.ai_hint = QLabel()
+        self.ai_hint.setObjectName('hint')
+        self.load_ai_models()
+        for widget in (QLabel('AI CLI'), self.ai_cli, QLabel('AI 模型'), self.ai_model, self.ai_hint):
+            ai_layout.addWidget(widget)
+        ai_layout.addStretch()
+        options.addWidget(self.ai_settings)
         row(options, QLabel('保存到'), self.output, button('选择目录…', self.choose_output))
 
         self.panel = QWidget()
@@ -326,6 +354,7 @@ class SubtitleWindow(QWidget):
                 unavailable = combo.itemData(index, RAW)
                 if unavailable:
                     combo.setItemText(index, self.t('不可用 · ', 'Unavailable · ') + unavailable)
+        self.show_ai_hint()
         self.model.setPlaceholderText(self.t('未选择模型', 'No model selected'))
         self.output.setPlaceholderText(self.t('跟随每个视频保存，留空恢复默认', 'Leave blank to save next to each video'))
         self.queue.setHeaderLabels(self.t(['视频 / 处理步骤', '状态', '本次耗时', '详情 / 结果', '进度'],
@@ -357,7 +386,36 @@ class SubtitleWindow(QWidget):
         self.note.setText(self.t(f'自动匹配同名的 {tags} 原文字幕（SRT / ASS），未找到时将识别语音。',
                                  f'Match {tags.replace("、", ", ")} subtitles (SRT / ASS) by filename, otherwise transcribe audio.'))
 
+    def load_ai_models(self):
+        provider = self.ai_cli.currentData()
+        self.ai_model.blockSignals(True)
+        self.ai_model.clear()
+        self.ai_model.addItems(AI_MODELS[provider])
+        self.ai_model.setCurrentIndex(-1)
+        self.ai_model.setEditText(self.ai_models.get(provider, '') if AI_MODELS[provider] else '')
+        self.ai_model.blockSignals(False)
+        self.ai_model.setEnabled(bool(AI_MODELS[provider]))
+        self.show_ai_hint()
+
+    def show_ai_hint(self):
+        if self.ai_cli.currentData() == 'deepseek':
+            placeholder = self.t('使用 DSH 配置的模型', 'Use DSH configuration')
+            hint = self.t('请在 DeepSeek Harness 中配置翻译和校对模型。', 'Set the model in DeepSeek Harness.')
+        else:
+            placeholder = self.t('使用 CLI 默认模型', 'Use CLI default')
+            hint = self.t('翻译和校对共用，可输入模型 ID，清空恢复默认。',
+                          'Translation and review share this model. Type an ID or clear to reset.')
+        self.ai_model.lineEdit().setPlaceholderText(placeholder)
+        self.ai_hint.setText(hint)
+
+    def remember_ai_model(self, text):
+        try:
+            self.ai_models[self.ai_cli.currentData()] = model_id(text.strip())
+        except ValueError:
+            pass
+
     def show_secondary(self):
+        self.ai_settings.setVisible(self.language.currentData() in DUAL)
         for widget in self.secondary:
             widget.setVisible(self.language.currentData() in DUAL)
 
@@ -372,7 +430,9 @@ class SubtitleWindow(QWidget):
         scene = self.scene.currentData()
         values = {'source_language': self.source_language.currentData(), 'scene': scene,
                   'language': self.language.currentData(), 'format': self.format.currentData(),
-                  'delivery': self.delivery.currentData()}
+                  'delivery': self.delivery.currentData(), 'ai_cli': self.ai_cli.currentData()}
+        if self.language.currentData() in DUAL and self.ai_model.currentText().strip():
+            values['ai_model'] = self.ai_model.currentText().strip()
         if self.model.currentData():
             values['model_dir'] = self.model.currentData()
         if scene not in ('general', 'f1'):
@@ -390,7 +450,9 @@ class SubtitleWindow(QWidget):
         try:
             pending = [dict(video=item.data(0, ROLE), english=item.data(2, ROLE))
                        for item in self.items() if not item.data(1, ROLE)]
-            atomic_json(self.state, dict(self.options(), ui_language=self.ui_language.currentData(),
+            settings = self.options()
+            settings.pop('ai_model', None)
+            atomic_json(self.state, dict(settings, ai_models=self.ai_models, ui_language=self.ui_language.currentData(),
                         directory=self.output.text().strip(), pending=pending,
                         models=[self.model.itemData(i) for i in range(self.model.count())],
                         libraries=[self.scene.itemData(i) for i in range(2, self.scene.count())]))
@@ -582,6 +644,13 @@ class SubtitleWindow(QWidget):
             self.dependencies.details()
             return
         opts = self.options()
+        try:
+            model_id(opts.get('ai_model', ''))
+        except ValueError:
+            QMessageBox.warning(self, self.t('AI 模型', 'AI model'),
+                                self.t('请输入有效的模型 ID，或清空以使用 CLI 默认模型。',
+                                       'Enter a valid model ID or clear the field to use the CLI default.'))
+            return
         try:
             if 'library' in opts:
                 load_library(Path(opts['library']))

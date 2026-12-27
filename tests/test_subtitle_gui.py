@@ -43,6 +43,37 @@ class QueueTests(unittest.TestCase):
             self.window.read()
             self.window.read()
 
+    def test_translation_settings(self):
+        w = self.window
+        self.assertTrue(w.ai_settings.isHidden())
+        w.language.setCurrentIndex(w.language.findData('bilingual'))
+        self.assertTrue(w.ai_settings.isVisible())
+        self.assertEqual(6, w.ai_cli.count())
+        self.assertEqual('codex', w.ai_cli.currentData())
+        self.assertNotIn('ai_model', w.options())
+        w.ai_model.setEditText('my-model')
+        w.ai_cli.setCurrentIndex(w.ai_cli.findData('claude'))
+        self.assertEqual('', w.ai_model.currentText())
+        w.ai_model.setCurrentIndex(w.ai_model.findText('sonnet'))
+        w.ai_cli.setCurrentIndex(w.ai_cli.findData('deepseek'))
+        self.assertFalse(w.ai_model.isEnabled())
+        self.assertNotIn('ai_model', w.options())
+        w.ai_cli.setCurrentIndex(w.ai_cli.findData('claude'))
+        self.assertEqual('sonnet', w.ai_model.currentText())
+        w.begin()
+        args = self.worker.call_args.args[1]
+        self.assertEqual('claude', args[args.index('--ai-cli') + 1])
+        self.assertEqual('sonnet', args[args.index('--ai-model') + 1])
+        w.stop()
+        w.finished(1, gui.QProcess.CrashExit)
+        restored = gui.SubtitleWindow(self.state)
+        self.addCleanup(restored.deleteLater)
+        self.assertEqual('sonnet', restored.options()['ai_model'])
+        restored.ai_cli.setCurrentIndex(restored.ai_cli.findData('codex'))
+        self.assertEqual('my-model', restored.ai_model.currentText())
+        restored.ai_model.clearEditText()
+        self.assertNotIn('ai_model', restored.options())
+
     def test_disable_same_language(self):
         w = self.window
         self.assertEqual(['仅原文', '原文 + 中文', '原文 + 英文'],
