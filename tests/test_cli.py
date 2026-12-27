@@ -91,4 +91,4 @@ class CommandLine(unittest.TestCase):
         for name in ('model.bin','config.json','tokenizer.json'):
             (folder/name).write_text('{}',encoding='utf8')
         self.cli('models','import',folder)
-        self.assertEqual(self.cli('models','list')['registered']['test-model'],str(folder))
+        self.assertEqual(self.cli('models','list')['registered']['test-model'],str(folder.resolve()))

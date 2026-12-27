@@ -16,6 +16,7 @@ class ReleaseTest(unittest.TestCase):
                 return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
 
             git("init", "-q")
+            (root / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="ascii")
             for name in (*COMMON, *UNIX, *WINDOWS, "app/submint.py", "app/subtitle_gui.py",
                          "app/local.json", "app/nested/private.py", "secrets.txt"):
                 path = root / name
