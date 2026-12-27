@@ -60,7 +60,13 @@ def install(cli_only):
         installer = [uv, "pip", "install", "--python", python]
     else:
         installer = [python, "-I", "-m", "pip", "install"]
-    subprocess.run([*installer, "-r", requirements], check=True)
+    # Qt downloads can stall on slower connections. Preserve an explicit user timeout.
+    network = os.environ.copy()
+    if uv:
+        network.setdefault("UV_HTTP_TIMEOUT", "120")
+    elif "PIP_DEFAULT_TIMEOUT" not in network:
+        network.setdefault("PIP_TIMEOUT", "120")
+    subprocess.run([*installer, "-r", requirements], check=True, env=network)
 
     if WINDOWS:
         launcher = scripts / "submint.cmd"
