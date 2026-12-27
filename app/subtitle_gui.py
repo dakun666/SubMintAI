@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QProcess, QProcessEnvironment, Qt, QTimer, QUrl
+from PySide6.QtCore import QLocale, QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFontComboBox, QGridLayout, QHBoxLayout,
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from subtitle_inputs import EXPORTS, FORMATS, LANGUAGES, videos
+from subtitle_inputs import FORMATS, LANGUAGES, LANGUAGE_NAMES, videos
 from subtitle_timing import clock_text
 from runtime_io import atomic_json
 from subtitle_library import load_library, validate_model
@@ -32,7 +32,7 @@ if sys.platform == 'win32' and PYTHON.with_name('python.exe').is_file():
     PYTHON = PYTHON.with_name('python.exe')
 ROLE = Qt.ItemDataRole.UserRole
 RAW = ROLE + 1
-DUAL = {'bilingual': 'zh', 'bilingual-en': 'en'}
+GLOSSARY = RAW + 1
 
 
 def system_language():
@@ -130,6 +130,7 @@ class SubtitleWindow(QWidget):
         options = QVBoxLayout(self.controls)
         options.setContentsMargins(0, 0, 0, 0)
         self.source_language = choice({'auto': '自动识别', **LANGUAGES}, prefs.get('source_language'))
+        self.source_language.setMaxVisibleItems(15)
         self.model = QComboBox()
         if MODEL:
             self.add_resource(self.model, MODEL, restoring=True)
@@ -148,8 +149,9 @@ class SubtitleWindow(QWidget):
                 combo.setCurrentIndex(max(0, combo.findData(prefs[selected])))
             combo.currentIndexChanged.connect(lambda index, box=combo: box.setToolTip(box.itemData(index, Qt.ToolTipRole) or ''))
             combo.setToolTip(combo.currentData(Qt.ToolTipRole) or '')
-        self.language = choice({'en': '仅原文', 'bilingual': '原文 + 中文',
-                                'bilingual-en': '原文 + 英文'}, prefs.get('language'))
+        self.language = QComboBox()
+        self.language.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.update_targets(prefs.get('language'))
         self.format = choice({'ass': 'ASS', 'srt': 'SRT'}, prefs.get('format'))
         self.delivery = choice({'standalone': '外挂字幕文件', 'mkv': '内挂至新 MKV'}, prefs.get('delivery'))
         self.toggle = QPushButton('字幕样式')
@@ -252,6 +254,7 @@ class SubtitleWindow(QWidget):
         self.format.currentIndexChanged.connect(self.show_format)
         self.delivery.currentIndexChanged.connect(self.show_format)
         self.language.currentIndexChanged.connect(self.show_secondary)
+        self.scene.currentIndexChanged.connect(self.show_glossary_hint)
         self.show_secondary()
         add = button('添加视频…', self.choose_files)
         add.setObjectName('add')
@@ -316,7 +319,7 @@ class SubtitleWindow(QWidget):
                 self.labels.append((widget.setText, widget.text()))
             if widget.toolTip() in LABELS:
                 self.labels.append((widget.setToolTip, widget.toolTip()))
-        for box in (self.ui_language, self.source_language, self.scene, self.language,
+        for box in (self.ui_language, self.source_language, self.scene,
                     self.delivery, self.fields['position']):
             count = 1 if box in (self.scene, self.ui_language) else box.count()
             for i in range(count):
@@ -360,7 +363,8 @@ class SubtitleWindow(QWidget):
         self.queue.setHeaderLabels(self.t(['视频 / 处理步骤', '状态', '本次耗时', '详情 / 结果', '进度'],
                                           ['Video / Step', 'Status', 'Elapsed', 'Details / Output', 'Progress']))
         self.dependencies.render()
-        self.show_matching()
+        self.update_targets(self.language.currentData())
+        self.show_glossary_hint()
         self.show_format()
         for item in self.items():
             self.render_task(item)
@@ -391,12 +395,43 @@ class SubtitleWindow(QWidget):
     def items(self):
         return [self.queue.topLevelItem(i) for i in range(self.queue.topLevelItemCount())]
 
+    def language_name(self, code):
+        if self.english_ui:
+            return LANGUAGE_NAMES.get(code, code.upper())
+        return '英文' if code == 'en' else LANGUAGES.get(code, code.upper())
+
+    def update_targets(self, selected):
+        self.dual = {'bilingual': 'zh', 'bilingual-en': 'en'}
+        for index in range(1, self.scene.count()):
+            info = self.scene.itemData(index, GLOSSARY)
+            if info:
+                name, code = info
+                self.scene.setItemText(index, f'{self.language_name(code)} · {name}')
+                if code != 'zh':
+                    self.dual['bilingual-' + code] = code
+        with QSignalBlocker(self.language):
+            self.language.clear()
+            self.language.addItem(self.t('仅原文', 'Source only'), 'en')
+            for mode, code in self.dual.items():
+                self.language.addItem(self.t('原文 + ', 'Source + ') + self.language_name(code), mode)
+            self.language.setCurrentIndex(max(0, self.language.findData(selected)))
+        self.show_matching()
+
+    def show_glossary_hint(self):
+        info = self.scene.currentData(GLOSSARY)
+        target = self.dual.get(self.language.currentData())
+        hint = self.scene.currentData(Qt.ToolTipRole) or ''
+        if target and info and info[1] != target:
+            hint += '\n' + self.t('目标语言不同，此库的术语和整句译文不会生效。',
+                                  'The target language differs. Terms and phrases from this glossary will be ignored.')
+        self.scene.setToolTip(hint)
+
     def show_matching(self):
         code = self.source_language.currentData()
-        for mode, target in DUAL.items():
+        for mode, target in self.dual.items():
             item = self.language.model().item(self.language.findData(mode))
             item.setEnabled(code != target)
-        if DUAL.get(self.language.currentData()) == code:
+        if self.dual.get(self.language.currentData()) == code:
             self.language.setCurrentIndex(self.language.findData('en'))
         tags = {'auto': '.en、.eng、.orig', 'en': '.en、.eng', 'zh': '.orig'}.get(code, '.' + code)
         self.source_language.setToolTip(self.t(f'自动匹配同名的 {tags} 原文字幕（SRT / ASS），未找到时将识别语音。',
@@ -412,12 +447,12 @@ class SubtitleWindow(QWidget):
     def schedule_models(self):
         self.model_delay.stop()
         provider = self.ai_cli.currentData()
-        if self.language.currentData() in DUAL and provider != 'deepseek' and provider not in self.model_lists:
+        if self.language.currentData() in self.dual and provider != 'deepseek' and provider not in self.model_lists:
             self.model_delay.start(150)
 
     def refresh_ai_models(self):
         provider = self.ai_cli.currentData()
-        if provider == 'deepseek' or provider in self.model_queries or self.language.currentData() not in DUAL:
+        if provider == 'deepseek' or provider in self.model_queries or self.language.currentData() not in self.dual:
             return
         self.model_delay.stop()
         worker = new_worker(self)
@@ -498,9 +533,11 @@ class SubtitleWindow(QWidget):
 
     def show_secondary(self):
         self.schedule_models()
-        self.ai_settings.setVisible(self.language.currentData() in DUAL)
+        self.show_glossary_hint()
+        bilingual = self.language.currentData() in self.dual
+        self.ai_settings.setVisible(bilingual)
         for widget in self.secondary:
-            widget.setVisible(self.language.currentData() in DUAL)
+            widget.setVisible(bilingual)
 
     def show_format(self):
         styled = self.format.currentData() == 'ass'
@@ -514,7 +551,7 @@ class SubtitleWindow(QWidget):
         values = {'source_language': self.source_language.currentData(), 'scene': scene,
                   'language': self.language.currentData(), 'format': self.format.currentData(),
                   'delivery': self.delivery.currentData(), 'ai_cli': self.ai_cli.currentData()}
-        if self.language.currentData() in DUAL and self.ai_model.currentText().strip():
+        if self.language.currentData() in self.dual and self.ai_model.currentText().strip():
             values['ai_model'] = self.ai_model.currentText().strip()
         if self.model.currentData():
             values['model_dir'] = self.model.currentData()
@@ -544,12 +581,15 @@ class SubtitleWindow(QWidget):
 
     def add_resource(self, combo, path, restoring=False):
         missing = False
+        info = None
         try:
             if combo is self.model:
                 path = validate_model(path)
                 label = path.name
             else:
-                label = load_library(path)['name']
+                library = load_library(path)
+                label = library['name']
+                info = (label, library.get('language', 'zh'))
         except (ValueError, OSError) as exc:
             if not restoring:
                 QMessageBox.warning(self, self.t('导入失败', 'Import failed'), self.message(str(exc)))
@@ -564,8 +604,13 @@ class SubtitleWindow(QWidget):
             combo.setItemText(index, label)
         combo.setItemData(index, str(path), Qt.ToolTipRole)
         combo.setItemData(index, path.name if missing else None, RAW)
+        if combo is not self.model:
+            combo.setItemData(index, info, GLOSSARY)
         if not restoring:
             combo.setCurrentIndex(index)
+            if combo is self.scene:
+                self.update_targets(self.language.currentData())
+                self.show_secondary()
             self.detail.setText(self.t(f'已选用 {label} · {path}', f'Selected {label} · {path}'))
             self.save()
 
@@ -813,7 +858,7 @@ class SubtitleWindow(QWidget):
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, self.t('请重新选择模型或领域库', 'Choose another model or glossary'), self.message(str(exc)))
             return
-        if opts['format'] == 'ass' and opts['language'] in DUAL and opts['en_font_size'] >= opts['font_size']:
+        if opts['format'] == 'ass' and opts['language'] in self.dual and opts['en_font_size'] >= opts['font_size']:
             QMessageBox.warning(self, self.t('字号设置', 'Font size'), self.t('请在字幕样式中将第二行字号调至小于主字幕字号。', 'Choose a smaller font size for the second line.'))
             return
         if self.output.text().strip() and not Path(self.output.text().strip()).is_absolute():

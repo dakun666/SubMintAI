@@ -135,6 +135,69 @@ class QueueTests(unittest.TestCase):
             w.source_language.setCurrentIndex(0)
             self.assertTrue(w.language.model().item(disabled).isEnabled())
 
+    def test_glossary_targets_queue_and_language_switch(self):
+        w = self.window
+        for filename, language in [('first', 'fr'), ('second', 'fra'), ('third', 'ja'), ('fourth', 'en')]:
+            library = self.root / (filename + '.json')
+            library.write_text(json.dumps(dict(name=filename, language=language)))
+            w.add_resource(w.scene, library)
+        self.assertEqual(['en', 'bilingual', 'bilingual-en', 'bilingual-fr', 'bilingual-ja'],
+                         [w.language.itemData(i) for i in range(w.language.count())])
+        self.assertEqual('en', w.language.currentData())
+        w.language.setCurrentIndex(w.language.findData('bilingual-fr'))
+        self.assertEqual('原文 + 法语', w.language.currentText())
+        self.assertTrue(w.ai_settings.isVisible())
+        self.assertFalse(w.secondary[0].isHidden())
+        self.assertIn('目标语言不同', w.scene.toolTip())
+        w.scene.setCurrentIndex(1)
+        self.assertEqual('法语 · first', w.scene.currentText())
+        self.assertEqual(str(self.root / 'first.json'), w.scene.toolTip())
+        w.ai_model.setEditText('my-model')
+        w.begin()
+        args = self.worker.call_args.args[1]
+        self.assertEqual('bilingual-fr', args[args.index('--language') + 1])
+        self.assertEqual('my-model', args[args.index('--ai-model') + 1])
+        self.assertEqual(str(self.root / 'first.json'), args[args.index('--library') + 1])
+        self.emit(stage='语音识别 + Translation · FR',
+                  steps=[dict(name='Translation · FR', status='进行中', seconds=4)])
+        self.assertIn('法语', w.current.child(0).text(0))
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+        self.assertEqual('Source + French', w.language.currentText())
+        self.assertEqual('French · first', w.scene.currentText())
+        self.assertEqual('Translate to French', w.current.child(0).text(0))
+        self.assertEqual('Transcribe + Translate to French', w.current.toolTip(1))
+        w.stop()
+        w.finished(1, gui.QProcess.CrashExit)
+        restored = self.create_window()
+        self.assertEqual(w.options(), restored.options())
+        restored.source_language.setCurrentIndex(restored.source_language.findData('fr'))
+        pos = restored.language.findData('bilingual-fr')
+        self.assertFalse(restored.language.model().item(pos).isEnabled())
+        self.assertEqual('en', restored.language.currentData())
+        restored.source_language.setCurrentIndex(restored.source_language.findData('ar'))
+        self.assertTrue(restored.language.model().item(pos).isEnabled())
+        self.assertEqual('Arabic', restored.source_language.currentText())
+
+    def test_reimport_updates_glossary_target_and_rejects_invalid_language(self):
+        w = self.window
+        path = self.root / 'glossary.json'
+        path.write_text('{"name":"Custom","language":"haw"}')
+        w.add_resource(w.scene, path)
+        w.language.setCurrentIndex(w.language.findData('bilingual-haw'))
+        self.assertEqual('原文 + Hawaiian', w.language.currentText())
+        path.write_text('{"name":"Custom","language":"de"}')
+        w.add_resource(w.scene, path)
+        self.assertEqual(-1, w.language.findData('bilingual-haw'))
+        self.assertGreater(w.language.findData('bilingual-de'), 0)
+        self.assertEqual('en', w.language.currentData())
+        self.assertTrue(w.ai_settings.isHidden())
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+        path.write_text('{"name":"Custom","language":"bad-code"}')
+        with patch.object(gui.QMessageBox, 'warning') as warning:
+            w.add_resource(w.scene, path)
+            self.assertIn('Invalid language code', warning.call_args.args[2])
+        self.assertIn('target language', w.message('terms 需要原文到目标语言的单行文本映射，最长 300 个字符'))
+
     def test_auto_same_language(self):
         w = self.window
         w.language.setCurrentIndex(w.language.findData('bilingual-en'))
@@ -274,8 +337,10 @@ class QueueTests(unittest.TestCase):
     def test_source_language_and_scene(self):
         w = self.window
         self.assertIn('.orig', w.source_language.toolTip())
-        self.assertEqual(['auto', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'zh'],
+        self.assertEqual(['auto', *gui.LANGUAGES],
                          [w.source_language.itemData(i) for i in range(w.source_language.count())])
+        self.assertGreaterEqual(w.source_language.findData('ar'), 0)
+        self.assertGreaterEqual(w.source_language.findData('yue'), 0)
         self.assertEqual(1, w.scene.count())
         self.assertEqual('auto', w.source_language.currentData())
         w.source_language.setCurrentIndex(w.source_language.findData('ja'))
@@ -293,7 +358,8 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(w.options(), restored.options())
 
     def test_folder_filters_generated_mkv(self):
-        generated = [self.root / ('race' + suffix.upper()) for suffix in gui.EXPORTS]
+        generated = [self.root / ('race' + suffix) for suffix in
+                     ('.JA.SRT.MKV', '.orig.ass.mkv', '.fr-IT.ass.mkv', '.en-orig.srt.mkv', '.yue-haw.srt.mkv')]
         for path in generated:
             path.touch()
         self.assertEqual(3, len(list(gui.videos([self.root]))))
@@ -314,7 +380,7 @@ class QueueTests(unittest.TestCase):
             w.choose_library()
             w.choose_library()
             self.assertEqual(2, w.scene.count())
-            self.assertEqual('Workshop', w.scene.currentText())
+            self.assertEqual('中文 · Workshop', w.scene.currentText())
             self.assertEqual('my-whisper', w.model.currentText())
             self.assertEqual([str(library)], gui.preferences(self.state)['libraries'])
             self.assertEqual([str(model)], gui.preferences(self.state)['models'])

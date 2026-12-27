@@ -2,6 +2,7 @@
 import re
 
 from ai_cli import PROVIDERS
+from subtitle_inputs import LANGUAGES, LANGUAGE_NAMES
 
 _CLI = "(" + "|".join(map(re.escape, PROVIDERS.values())) + ")"
 
@@ -48,8 +49,9 @@ _MESSAGES = {
     '仅支持将 ASS 或 SRT 字幕封装为 MKV': 'Only ASS or SRT subtitles can be muxed into MKV.',
     '字幕为空或时间无效': 'Empty subtitles or invalid timing.',
     '单个术语库应小于 8 MB': 'Each glossary must be under 8 MB.',
-    '需要 JSON 对象，仅支持 name、domain、terms、phrases、hotwords、context、review_prefixes':
-        'Expected a JSON object with only name, domain, terms, phrases, hotwords, context and review_prefixes.',
+    'Invalid language code': 'Invalid language code. Use a lowercase ISO 639 language code such as fr.',
+    '需要 JSON 对象，仅支持 name、language、domain、terms、phrases、hotwords、context、review_prefixes':
+        'Expected a JSON object with only name, language, domain, terms, phrases, hotwords, context and review_prefixes.',
     'domain 需要不超过 40 个字符的单行标签': 'Use a single-line domain label of up to 40 characters.',
     'context 需要不超过 1000 个字符的单行背景说明': 'Use a single line of context of up to 1000 characters.',
     'review_prefixes 最多包含 32 个单行前缀，每个不超过 60 个字符': 'Use up to 32 single-line review prefixes of up to 60 characters each.',
@@ -82,8 +84,8 @@ _DETAILS = (
     (r'请选择完整的 CTranslate2 Whisper 模型目录，缺少 (.+)', r'Choose a complete CTranslate2 Whisper model folder. Missing: \1'),
     (r'模型配置格式错误 (.+)', r'Invalid model configuration: \1'),
     (r'术语库含重复键 (.+)', r'Duplicate glossary key: \1'),
-    (r'(terms|phrases) 需要原文到中文的单行文本映射，最长 300 个字符',
-     r'\1 must map source text to Chinese using single lines of up to 300 characters.'),
+    (r'(terms|phrases) 需要原文到目标语言的单行文本映射，最长 300 个字符',
+     r'\1 must map source text to the target language using single lines of up to 300 characters.'),
     (r'原轨道 (\d+) 的 (\w+) 标签未保留', r'Track \1 lost its \2 tag.'),
     (r'原轨道 (\d+) 的 (\w+) 未保留', r'Track \1 lost its \2 property.'),
     (r'原轨道 (\d+) 默认标志变化', r'Track \1 default flag changed.'),
@@ -91,7 +93,8 @@ _DETAILS = (
 )
 
 
-_WHISPER_ERRORS = {
+_CHINESE = {
+    'Invalid language code': '语言代码无效，请使用小写 ISO 639 语言代码，例如 fr。',
     'Use a separate folder for each Whisper model.': '每个 Whisper 模型请单独存放在一个目录中。',
     'Incomplete whisper.cpp model': 'whisper.cpp 模型文件不完整。',
     'Invalid whisper.cpp GGML model': '无效的 whisper.cpp GGML 模型。',
@@ -103,16 +106,37 @@ _WHISPER_ERRORS = {
 }
 
 
+def _translation_stage(text, english):
+    stages = text.split(' + ')
+    translated = []
+    for stage in stages:
+        if match := re.fullmatch(r'Translation · ([A-Z]{2,3})', stage):
+            code = match[1].lower()
+            if english:
+                translated.append('Translate to ' + LANGUAGE_NAMES.get(code, code.upper()))
+            else:
+                translated.append('翻译 · ' + LANGUAGES.get(code, code.upper()))
+        elif stage in _MESSAGES:
+            translated.append(_MESSAGES[stage] if english else stage)
+        else:
+            return text
+    return ' + '.join(translated)
+
+
 def chinese_message(text: str) -> str:
+    if 'Translation · ' in text:
+        return _translation_stage(text, False)
     if match := re.fullmatch(r'whisper-cli failed \(exit (-?\d+)\)', text):
         return f'whisper-cli 运行失败，退出码 {match[1]}'
-    return _WHISPER_ERRORS.get(text, text)
+    return _CHINESE.get(text, text)
 
 
 def english_message(text: str) -> str:
     """Translate protocol fields without replacing words inside paths or diagnostics."""
     if text in _MESSAGES:
         return _MESSAGES[text]
+    if 'Translation · ' in text:
+        return _translation_stage(text, True)
     if text.isascii():
         return text
     note = '原文与译文语言相同，仅导出原文'
@@ -140,8 +164,7 @@ def english_message(text: str) -> str:
 LABELS = {
     'AI 模型': 'AI model',
     '跟随系统': 'System', '界面语言': 'Interface', '自动识别': 'Auto',
-    '英语': 'English', '日语': 'Japanese', '韩语': 'Korean', '法语': 'French',
-    '德语': 'German', '西班牙语': 'Spanish', '中文': 'Chinese',
+    **{label: LANGUAGE_NAMES[code] for code, label in LANGUAGES.items()},
     '通用': 'General',
     '原文 + 英文': 'Source + English', '原文 + 中文': 'Source + Chinese',
     '仅原文': 'Source only', '外挂字幕文件': 'Sidecar file', '内挂至新 MKV': 'New MKV',

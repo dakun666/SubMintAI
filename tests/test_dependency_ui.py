@@ -154,7 +154,7 @@ class DependencyGates(unittest.TestCase):
             warning.assert_not_called()
             scan.assert_called_once_with()
 
-    @patch.dict(os.environ, SUBMINT_CPU_ONLY='0')
+    @patch.object(os, 'environ', dict(os.environ, SUBMINT_CPU_ONLY='0'))
     def test_ggml_selection_does_not_depend_on_cuda(self):
         w = self.w
         w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
@@ -171,7 +171,7 @@ class DependencyGates(unittest.TestCase):
             self.assertEqual(w.options()['model_dir'], str(model))
             w.dependencies.apply(dict.fromkeys(CHECKS, '') | dict(whisper_cpp='missing'))
             self.assertEqual(w.dependencies.text(), 'Dependencies · 1 unavailable')
-            with patch.dict(os.environ, SUBMINT_CPU_ONLY='1'):
+            with patch.object(os, 'environ', dict(os.environ, SUBMINT_CPU_ONLY='1')):
                 w.dependencies.model_changed()
                 self.assertEqual(w.process.processEnvironment().value('SUBMINT_CPU_ONLY'), '1')
             w.model.setCurrentIndex(-1)
@@ -252,7 +252,7 @@ class DependencyGates(unittest.TestCase):
                     deps.finished(0)
                 self.assertTrue(deps.media_missing())
 
-    @patch.dict(os.environ, SUBMINT_CPU_ONLY='0')
+    @patch.object(os, 'environ', dict(os.environ, SUBMINT_CPU_ONLY='0'))
     def test_mkv_and_gpu_are_reenabled_after_recheck(self):
         w = self.w
         i = w.delivery.findData('mkv')
