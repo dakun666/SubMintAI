@@ -2,8 +2,6 @@
 import json
 from pathlib import Path
 
-F1_LIBRARY = Path(__file__).resolve().parents[1] / 'libraries/f1.json'
-
 
 def validate_model(path):
     path = Path(path).resolve()
@@ -31,15 +29,21 @@ def load_library(path):
     if path.stat().st_size > 8 * 1024 * 1024:
         raise ValueError('单个术语库应小于 8 MB')
     data = json.loads(path.read_text('utf-8-sig'), object_pairs_hook=_unique)
-    if not isinstance(data, dict) or set(data) - {'name', 'domain', 'terms', 'phrases', 'hotwords'}:
-        raise ValueError('需要 JSON 对象，仅支持 name、domain、terms、phrases、hotwords')
+    fields = ('name', 'domain', 'terms', 'phrases', 'hotwords', 'context', 'review_prefixes')
+    if not isinstance(data, dict) or set(data).difference(fields):
+        raise ValueError('需要 JSON 对象，仅支持 ' + '、'.join(fields))
 
-    def valid(text, limit):
+    def valid(text, limit, *, allow_pipe=False):
         return (isinstance(text, str) and 0 < len(text) <= limit and text == text.strip()
-                and text.isprintable() and '|' not in text)
+                and text.isprintable() and (allow_pipe or '|' not in text))
 
-    if data.get('domain', 'general') not in ('general','f1'):
-        raise ValueError('domain 仅支持 general 和 f1')
+    if 'domain' in data and not valid(data['domain'], 40):
+        raise ValueError('domain 需要不超过 40 个字符的单行标签')
+    if 'context' in data and not valid(data['context'], 1000, allow_pipe=True):
+        raise ValueError('context 需要不超过 1000 个字符的单行背景说明')
+    prefixes = data.get('review_prefixes', [])
+    if not isinstance(prefixes, list) or len(prefixes) > 32 or not all(valid(p, 60, allow_pipe=True) for p in prefixes):
+        raise ValueError('review_prefixes 最多包含 32 个单行前缀，每个不超过 60 个字符')
     if not valid(data.get('name'), 80):
         raise ValueError('术语库缺少有效的 name')
     for field in ('terms', 'phrases'):
@@ -49,6 +53,6 @@ def load_library(path):
     words = data.setdefault('hotwords', [])
     if not isinstance(words, list) or not all(valid(w, 60) for w in words) or len(' '.join(words)) > 240:
         raise ValueError('hotwords 需要短词列表，总长度不超过 240 字符')
-    if not (words or data['terms'] or data['phrases']):
+    if not (words or data['terms'] or data['phrases'] or data.get('context') or prefixes):
         raise ValueError('术语库为空')
     return data

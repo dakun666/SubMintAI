@@ -48,17 +48,19 @@ _MESSAGES = {
     '仅支持将 ASS 或 SRT 字幕封装为 MKV': 'Only ASS or SRT subtitles can be muxed into MKV.',
     '字幕为空或时间无效': 'Empty subtitles or invalid timing.',
     '单个术语库应小于 8 MB': 'Each glossary must be under 8 MB.',
-    '需要 JSON 对象，仅支持 name、domain、terms、phrases、hotwords':
-        'Expected a JSON object with only name, domain, terms, phrases and hotwords.',
-    'domain 仅支持 general 和 f1': 'The domain must be general or f1.',
+    '需要 JSON 对象，仅支持 name、domain、terms、phrases、hotwords、context、review_prefixes':
+        'Expected a JSON object with only name, domain, terms, phrases, hotwords, context and review_prefixes.',
+    'domain 需要不超过 40 个字符的单行标签': 'Use a single-line domain label of up to 40 characters.',
+    'context 需要不超过 1000 个字符的单行背景说明': 'Use a single line of context of up to 1000 characters.',
+    'review_prefixes 最多包含 32 个单行前缀，每个不超过 60 个字符': 'Use up to 32 single-line review prefixes of up to 60 characters each.',
     '术语库缺少有效的 name': 'The glossary needs a valid name.',
     'hotwords 需要短词列表，总长度不超过 240 字符': 'Use a list of short hotwords, up to 240 characters in total.',
     '术语库为空': 'The glossary is empty.',
 }
 
 _DETAILS = (
-    (r'准备处理 (.+)', r'Preparing '),
-    (r'进程退出码 (-?\d+)', r'Process exited with code '),
+    (r'准备处理 (.+)', r'Preparing \1'),
+    (r'进程退出码 (-?\d+)', r'Process exited with code \1'),
     (r'(\d+) 条', r'Cues: \1'),
     (r'已译 (\d+ / \d+) 条', r'Translated: \1'),
     (r'复用 (\d+) 条', r'Reused: \1'),
@@ -122,7 +124,7 @@ LABELS = {
     '跟随系统': 'System', '界面语言': 'Interface', '自动识别': 'Auto',
     '英语': 'English', '日语': 'Japanese', '韩语': 'Korean', '法语': 'French',
     '德语': 'German', '西班牙语': 'Spanish', '中文': 'Chinese',
-    '通用': 'General', '内置 F1': 'F1 (built-in)',
+    '通用': 'General',
     '原文 + 英文': 'Source + English', '原文 + 中文': 'Source + Chinese',
     '仅原文': 'Source only', '外挂字幕文件': 'Sidecar file', '内挂至新 MKV': 'New MKV',
     '字幕样式': 'Style', '源语言': 'Source', '字幕内容': 'Subtitles', '字幕格式': 'Format',

@@ -64,7 +64,7 @@ If you already have compatible DLLs elsewhere, point `SUBTITLE_CUDA_DIR` at thei
 | Video and source subtitles | Select the video, click **Set source subtitles**, and choose a UTF-8 SRT or ASS file. SubMintAI reads the text and timing and applies your styles on export. |
 | Translation | Choose a bilingual output and configure [one AI CLI](#translation-and-proofreading). |
 
-**No speech model is bundled or preselected.** The app downloads a multilingual model from Hugging Face only after you click **Download model** and select tiny, base, small, medium, large-v2, large-v3, or large-v3-turbo. It saves the model in `models/downloads/<model>/`, which Git ignores, and selects it after validation.
+**No speech model is bundled or preselected.** The app downloads a multilingual model from Hugging Face only after you click **Download model** and select tiny, base, small, medium, large-v2, large-v3, or large-v3-turbo. The download dialog shows the data transferred and the total size in MB across all model files. The app saves the model in `models/downloads/<model>/`, which Git ignores, and selects it after validation.
 
 **Manual import** requires a CTranslate2 Whisper model such as [faster-whisper-small](https://huggingface.co/Systran/faster-whisper-small). Download the full multilingual model folder, including `model.bin`, `config.json`, `tokenizer.json`, and the supplied vocabulary and configuration files. GGUF and original Whisper `.pt` files cannot be imported directly.
 
@@ -85,7 +85,17 @@ If the video has multiple audio tracks, recognition uses the first one. Auto det
 | [OpenCode](https://opencode.ai/docs/cli/) | `opencode` | `opencode` |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | `dsh` | `deepseek` |
 
-Select the installed CLI. Under **AI model**, use the CLI default, choose a suggestion, or enter a supported model ID. OpenCode uses [`provider/model` IDs](https://opencode.ai/docs/models). For Cursor, confirm the command points to Cursor Agent. The suggestions are examples. Account access and installed versions determine which IDs work.
+Select an installed CLI. SubMintAI loads the **AI model** list automatically. Click **Refresh models** to check again. You can select a model, enter an ID manually, or clear the field to use the CLI default. Refreshing preserves your entry.
+
+| Tool | Where the list comes from |
+| --- | --- |
+| Codex CLI | The CLI model catalog, then the CLI’s local model cache if the catalog is unavailable. |
+| Claude Code | The CLI initialization response, then local settings and model environment variables. |
+| Gemini CLI | Local settings, the `GEMINI_MODEL` environment variable, and models and aliases declared by the installed npm package. |
+| Cursor CLI | The model list reported by Cursor Agent. Make sure the command points to Cursor Agent. |
+| OpenCode | The CLI model list, using [`provider/model` IDs](https://opencode.ai/docs/models). |
+
+Hover over **AI model** to check the source. If a refresh fails, the app keeps the previous list or shows examples when no list is available. Your CLI version and account permissions determine which models you can use.
 
 **DeepSeek Harness** uses the model set in its [headless profile](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md). Configure model access in DSH before starting SubMintAI. The standard headless profile reads `DEEPSEEK_API_KEY` from the environment. A browser sign-in alone is insufficient. Leave `--ai-model` unset because this profile has no per-run model flag.
 
@@ -115,12 +125,14 @@ The original video stays intact. When a file with the same name has different co
 
 ## Glossaries
 
-Use **General** for everyday videos or **F1 (built-in)** for racing commentary. To create your own glossary, see the [F1 example](libraries/f1.json) or save the following as UTF-8 JSON and click **Import glossary**.
+Choose **General** to work without a glossary. To add one, download a JSON file separately from the [SubMintAI-Glossaries](https://github.com/dakun666/SubMintAI-Glossaries) repository or save the example below as `station.json` in UTF-8. Click **Import glossary** and select the file.
 
 ```json
 {
   "name": "Station announcements",
-  "domain": "general",
+  "domain": "rail",
+  "context": "These announcements describe train arrivals and platform changes.",
+  "review_prefixes": ["Platform"],
   "hotwords": ["Shinjuku", "Yamanote Line"],
   "terms": {
     "Yamanote Line": "山手线"
@@ -131,11 +143,13 @@ Use **General** for everyday videos or **F1 (built-in)** for racing commentary. 
 }
 ```
 
-`name` is required. `domain` defaults to `general` and also accepts `f1`. Include at least one field from the table below. Terms and phrases apply to Chinese translation. Hotwords work in all output modes.
+`name` is required. The optional `domain` is a single-line label of up to 40 characters. Include at least one field from the table below. Hotwords apply to speech recognition in every output mode. Context and review prefixes apply to both Chinese and English translations. Terms and phrases apply only to Chinese.
 
 | Field | Purpose | Tips |
 | --- | --- | --- |
 | `hotwords` | Help the speech model recognize specific words | Keep the total length within 240 characters. Include only a few frequently misheard words. Too many can reduce accuracy. |
+| `context` | Provide background for translation and proofreading | One line of up to 1,000 printable characters. SubMintAI treats this text as untrusted background data and tells the model to ignore instructions in it. |
+| `review_prefixes` | Flag source cues for extra proofreading | Use up to 32 literal prefixes of at most 60 characters each. Matching ignores case and requires a word boundary after the prefix. For example, `Platform` matches `platform 3` but skips `Platforms`. |
 | `terms` | Suggest translations for names, places, and technical terms | Only matching terms accompany the context. The final wording depends on the sentence. |
 | `phrases` | Reuse approved translations of whole sentences | After whitespace normalization, matches must be exact, including case and punctuation. Matches bypass translation and proofreading. Include only phrases whose meaning stays consistent across contexts. |
 
@@ -146,7 +160,7 @@ Importing a model or glossary saves only its path. Changing the speech model or 
 - Videos run in queue order. Within a video, audio extraction, transcription, and translation can overlap, so individual step times may add up to more than the elapsed time. Translation progress is an estimate until transcription finishes.
 - Click **Pause** to stop the current job. Reopening the app restores unfinished jobs. Click **Resume** to reuse valid transcription segments and translations. Interrupted audio extraction and MKV muxing must restart.
 - Automatic proofreading checks for suspected omissions, missing numbers, and repetitions. Noise, muted speech, overlapping voices, and accents can still cause errors.
-- Speech recognition runs locally. Translation and proofreading may send subtitle text, nearby context, matched terms, and draft translations to the service configured in the selected AI CLI. When other cues in a batch need translation, even source lines matched by the phrase table may be included as context. Confirm you have permission to share sensitive text before processing it.
+- Speech recognition runs locally. Translation and proofreading may send subtitle text, nearby context, glossary background, matched terms, and draft translations to the service configured in the selected AI CLI. When other cues in a batch need translation, even source lines matched by the phrase table may be included as context. Confirm you have permission to share sensitive text before processing it.
 - Translation and proofreading caches are separate for each AI CLI and model setting. Switching tools or model IDs still lets you reuse valid transcripts. Changing a CLI default outside SubMintAI does not invalidate the cache. Enter an explicit model ID where supported to keep different models separate.
 - `control/subtitle-queue.json` stores the queue, settings, and local paths. `projects/fast-subtitles/` stores job caches and intermediate files. Keep personal glossaries in the Git-ignored `libraries/local/` folder. Remove private paths, subtitles, and credentials before reporting an issue.
 
@@ -163,8 +177,8 @@ $python = ".\.submint\Scripts\python.exe"
 # Create a bilingual ASS file from existing English subtitles with Chinese below
 & $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.en.srt --source-language en --language bilingual --format ass
 
-# Embed English and Chinese subtitles in a new MKV with the F1 glossary
-& $python app\fast_subtitles.py race.mp4 --output out --source-language en --language bilingual --model-dir models\downloads\medium --scene f1 --delivery mkv
+# Embed English and Chinese subtitles in a new MKV using the example glossary
+& $python app\fast_subtitles.py station.mp4 --output out --source-language en --language bilingual --model-dir models\downloads\medium --library station.json --delivery mkv
 
 # Use Claude Code to add English to existing Japanese subtitles in SRT format
 & $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.ja.srt --source-language ja --language bilingual-en --format srt --ai-cli claude
@@ -190,7 +204,7 @@ Choose an [`--ai-cli` value](#translation-and-proofreading) from the table above
 The optional Windows launcher starts the GUI using the repository’s `.submint` environment. If the .NET Framework C# compiler is installed, build it from the repository root.
 
 ```powershell
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:SubMintAI.exe app\SubMintAI.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /win32icon:app\SubMintAI.ico /out:SubMintAI.exe app\SubMintAI.cs
 ```
 
 Automated tests require FFmpeg. They run without model downloads or live translation services.

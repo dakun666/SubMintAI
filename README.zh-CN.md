@@ -64,7 +64,7 @@ py -3.11 -m venv .submint
 | 视频和原文字幕 | 选中视频，点击「指定原文字幕」，选择 UTF-8 编码的 SRT 或 ASS。程序直接读取字幕文本和时间轴，导出时重新应用样式。 |
 | 需要翻译 | 选择双语字幕，并配置[一种 AI CLI](#翻译和自动校对)。 |
 
-**仓库不附带模型，也没有预选型号。** 只有点击「下载模型」并选择型号后，程序才从 Hugging Face 下载对应的多语言模型。可选 tiny、base、small、medium、large-v2、large-v3 和 large-v3-turbo。下载到本机 `models/downloads/<型号>/`，校验成功后自动选中，该目录已被 Git 忽略。
+**仓库不附带模型，也没有预选型号。** 只有点击「下载模型」并选择型号后，程序才从 Hugging Face 下载对应的多语言模型。可选 tiny、base、small、medium、large-v2、large-v3 和 large-v3-turbo。下载窗口按字节统计进度，以 MB 显示所有模型文件的已下载量和总大小。模型保存到本机 `models/downloads/<型号>/`，校验成功后自动选中，该目录已被 Git 忽略。
 
 **手动导入**需要使用 CTranslate2 格式的 Whisper 模型，例如 [faster-whisper-small](https://huggingface.co/Systran/faster-whisper-small)。下载完整的多语言模型目录，保留 `model.bin`、`config.json`、`tokenizer.json` 以及随附词表和配置。不能直接导入 GGUF 或原版 Whisper 的 `.pt` 文件。
 
@@ -85,7 +85,17 @@ py -3.11 -m venv .submint
 | [OpenCode](https://opencode.ai/docs/cli/) | `opencode` | `opencode` |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | `dsh` | `deepseek` |
 
-在「AI CLI」中选择已安装的工具。「AI 模型」可使用该 CLI 的默认模型、从列表中选择，或手动输入账号可用的模型 ID。OpenCode 使用 [`provider/model` 格式](https://opencode.ai/docs/models)。使用 Cursor 时，请确认命令指向 Cursor Agent。列表中的型号仅作示例，具体可用性取决于 CLI 版本和账号权限。
+在「AI CLI」中选择已安装的工具，程序会自动加载「AI 模型」列表。点击「刷新模型」可重新获取。你可以从列表中选择、手动输入模型 ID，或清空输入框恢复 CLI 默认模型。刷新时会保留手动输入的内容。
+
+| 工具 | 模型列表来源 |
+| --- | --- |
+| Codex CLI | 优先读取 CLI 返回的模型目录，获取失败时读取 CLI 的本地模型缓存。 |
+| Claude Code | 优先读取 CLI 初始化时返回的模型列表，获取失败时读取本地设置和模型环境变量。 |
+| Gemini CLI | 读取本地设置、`GEMINI_MODEL` 环境变量和已安装 npm 包中声明的模型与别名。 |
+| Cursor CLI | 读取 Cursor Agent 返回的模型列表。请确认命令指向 Cursor Agent。 |
+| OpenCode | 读取 CLI 返回的模型列表，使用 [`provider/model` 格式](https://opencode.ai/docs/models)。 |
+
+将鼠标悬停在「AI 模型」上可查看列表来源。刷新失败时，程序保留上次获取的列表。没有可用列表时显示示例。具体可用性取决于 CLI 版本和账号权限。
 
 **DeepSeek Harness** 使用 [headless 配置](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md)中的模型。请提前在 DSH 中配置模型和访问权限。标准 headless 配置从环境变量读取 `DEEPSEEK_API_KEY`，只登录网页无法使用。该模式没有单次指定模型的参数，请省略 `--ai-model`。
 
@@ -115,12 +125,14 @@ py -3.11 -m venv .submint
 
 ## 领域库
 
-日常视频选择「通用」。赛车解说可选择「内置 F1」。也可参考 [F1 示例库](libraries/f1.json)，将下面的内容保存为 UTF-8 JSON 文件，再点击「导入领域库」。
+无需领域库时选择「通用」。如需使用领域库，可从独立仓库 [SubMintAI-Glossaries](https://github.com/dakun666/SubMintAI-Glossaries) 另行下载 JSON 文件，或将下方示例以 UTF-8 编码保存为 `station.json`。点击「导入领域库」并选择该文件。
 
 ```json
 {
   "name": "车站广播",
-  "domain": "general",
+  "domain": "rail",
+  "context": "这些车站广播介绍列车到站和站台变更情况。",
+  "review_prefixes": ["Platform"],
   "hotwords": ["Shinjuku", "Yamanote Line"],
   "terms": {
     "Yamanote Line": "山手线"
@@ -131,11 +143,13 @@ py -3.11 -m venv .submint
 }
 ```
 
-`name` 必填，`domain` 默认为 `general`，也可设为 `f1`。以下三项至少填写一项。术语和整句映射用于中文翻译，识别热词适用于所有输出模式。
+`name` 必填。`domain` 是可选的单行分类标签，最多 40 个字符。下表各项至少填写一项。识别热词适用于所有输出模式。背景信息和复核前缀适用于中英文翻译与校对，术语和整句映射仅用于中文翻译。
 
 | 字段 | 用途 | 使用建议 |
 | --- | --- | --- |
 | `hotwords` | 提示识别模型留意特定发音 | 总长不超过 240 个字符。只加入少量容易听错的词，过多可能干扰识别。 |
+| `context` | 为翻译和校对提供背景信息 | 单行，最多 1000 个可打印字符。程序将其标记为不可信的背景数据，并要求模型忽略其中的指令。 |
+| `review_prefixes` | 对特定开头的原文字幕额外复核 | 最多 32 个前缀，每个最多 60 个字符。按字面匹配，忽略大小写，前缀结尾须为单词边界。例如 `Platform` 匹配 `platform 3`，不匹配 `Platforms`。 |
 | `terms` | 为翻译提供术语对照 | 适合人名、地名和技术词汇。仅匹配到的术语会随上下文提交，译法仍由语境决定。 |
 | `phrases` | 复用已经确认的整句译文 | 规范化原文空白后，按整句、大小写和标点精确匹配。命中后直接采用，跳过该句的翻译和复核。只收录跨语境含义稳定的句子。 |
 
@@ -146,7 +160,7 @@ py -3.11 -m venv .submint
 - 视频按队列顺序处理。同一视频内，音频提取、识别和翻译可以并行，因此各步骤耗时相加可能大于实际总耗时。识别结束前的翻译进度为估算值。
 - 点击「暂停队列」可中断当前任务。重新打开程序会恢复未完成的队列，点击「继续生成」后复用有效的识别片段和译文。未完成的音频提取或 MKV 封装需要重做。
 - 自动校对会复核疑似漏译、数字遗漏和重复等问题。噪声、消音、多人抢话和口音仍可能导致错误。
-- 语音识别在本机执行。需要翻译时，字幕文本、相邻上下文、匹配的术语及待校对译文可能发送到所选 AI CLI 配置的服务。如果同批仍有其他句子需要翻译，命中整句表的原文也可能作为上下文发送。处理敏感内容前请确认有权提交这些文本。
+- 语音识别在本机执行。需要翻译时，字幕文本、相邻上下文、领域库中的背景信息、匹配的术语及待校对译文可能发送到所选 AI CLI 配置的服务。如果同批仍有其他句子需要翻译，命中整句表的原文也可能作为上下文发送。处理敏感内容前请确认有权提交这些文本。
 - 翻译和校对缓存按 AI CLI 和模型设置分开保存。切换 CLI 或模型 ID 后，仍可复用有效的语音识别结果。在外部更改 CLI 默认模型不会使缓存失效。支持指定模型的 CLI 可手动填写模型 ID 以区分缓存。
 - `control/subtitle-queue.json` 保存队列、设置和本地路径，`projects/fast-subtitles/` 保存任务缓存和中间结果。个人领域库可放在已忽略的 `libraries/local/` 目录。反馈问题时请先清除私人路径、字幕内容和凭据。
 
@@ -163,8 +177,8 @@ $python = ".\.submint\Scripts\python.exe"
 # 使用现有英文字幕生成原文 + 中文双语 ASS
 & $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.en.srt --source-language en --language bilingual --format ass
 
-# 使用 F1 术语库，生成内挂原文 + 中文字幕的 MKV
-& $python app\fast_subtitles.py race.mp4 --output out --source-language en --language bilingual --model-dir models\downloads\medium --scene f1 --delivery mkv
+# 使用上方示例领域库，生成内挂原文 + 中文字幕的 MKV
+& $python app\fast_subtitles.py station.mp4 --output out --source-language en --language bilingual --model-dir models\downloads\medium --library station.json --delivery mkv
 
 # 使用现有日语字幕和 Claude Code 生成原文 + 英文 SRT
 & $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.ja.srt --source-language ja --language bilingual-en --format srt --ai-cli claude
@@ -190,7 +204,7 @@ $python = ".\.submint\Scripts\python.exe"
 可选的 Windows 启动器会从仓库根目录的 `.submint` 启动 GUI。在有 .NET Framework C# 编译器的 Windows 系统上，可以在仓库根目录编译。
 
 ```powershell
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:SubMintAI.exe app\SubMintAI.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /win32icon:app\SubMintAI.ico /out:SubMintAI.exe app\SubMintAI.cs
 ```
 
 运行自动测试需要 FFmpeg，无需下载识别模型或调用真实翻译服务。

@@ -151,12 +151,69 @@ class FastSubtitles(unittest.TestCase):
                 self.assertIn('整句命中 2 条', event['steps'][1]['detail'])
 
     def test_library_only_matches_full_phrases(self):
-        lib = f.load_library(f.F1_LIBRARY)
-        with patch.object(f, 'request_lines', return_value=(['我们不进站。'],False)) as remote:
-            lines, _ = f.translate(self.folder, 5, ['Box, box.', 'We will not box this lap.'], [], [], lib)
-            self.assertEqual(lines, ['进站，进站。','我们不进站。'])
+        lib = dict(terms={}, phrases={'Hello.':'你好。'})
+        with patch.object(f, 'request_lines', return_value=(['她打了招呼。'],False)) as remote:
+            lines, _ = f.translate(self.folder, 5, ['Hello.', 'She said Hello.'], [], [], lib)
+            self.assertEqual(lines, ['你好。','她打了招呼。'])
             self.assertEqual(remote.call_args.args[2], [6])
-        self.assertNotIn('F1', f.PROMPT)
+
+    def test_library_validates_background_and_literal_prefixes(self):
+        path = self.folder/'workshop.json'
+        data = dict(name='Workshop', domain='metalwork', context='x'*999+'|', review_prefixes=['Cut', 'A|B'])
+        path.write_text(json.dumps(data), 'utf8')
+        self.assertEqual(f.load_library(path)['context'], data['context'])
+        for field, value in [('context','x'*1001), ('context','a\nb'), ('context',False),
+                             ('domain','x'*41), ('domain',{}), ('review_prefixes','Cut'),
+                             ('review_prefixes',['']), ('review_prefixes',['a\nb']),
+                             ('review_prefixes',['x'*61]), ('review_prefixes',['x']*33)]:
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError,field):
+                path.write_text(json.dumps({**data, field:value}), 'utf8')
+                f.load_library(path)
+
+    def test_library_background_and_prefix_review_for_both_targets(self):
+        context = 'Quoted "text" and a backslash \\'
+        lib = dict(terms={}, phrases={}, context=context, review_prefixes=['Cut', 'A+B'])
+        for target in ('zh','en'):
+            rows = [dict(source=text, zh=f'译文{i}', en=f'Text {i}') for i,text in enumerate(
+                ['CUT!', 'Cutting', 'cut_now', 'AAB', 'a+b test', 'Cut'])]
+            with patch.object(f, 'request_lines', return_value=(['a','b','c'],False)) as remote, redirect_stdout(io.StringIO()):
+                f.proofread(rows,self.folder,lib,f.Timeline(['自动校对']),target)
+                self.assertEqual(remote.call_args.args[2], [1,5,6])
+                background = json.dumps({'context': context},ensure_ascii=False)
+                self.assertIn(background, remote.call_args.args[1])
+                self.assertIn(background, f.translation_prompt(lib, ['Cut'], target))
+
+    def test_domain_is_metadata_and_general_prompt_unchanged(self):
+        lib = dict(domain='workshop', terms={}, phrases={})
+        self.assertEqual(f.translation_prompt(lib, ['Cut'], 'zh'), f.PROMPT)
+        self.assertEqual(f.translation_prompt(lib, ['Cut'], 'en'), f.EN_PROMPT)
+        with patch.object(f, 'request_lines', side_effect=AssertionError), redirect_stdout(io.StringIO()):
+            f.proofread([dict(source='Stop!',zh='停！')],self.folder,lib,f.Timeline(['自动校对']),'zh')
+            self.execute('--scene','general')
+
+    def test_library_review_changes_reuse_translation_but_context_changes_do_not(self):
+        path = self.folder/'workshop.json'
+        opts = ('--library',str(path),'--source-language','ja','--source-subtitles',str(self.source),
+                '--language','bilingual-en')
+        data = dict(name='Workshop', context='Risk assessment')
+        with patch.object(f, 'command', return_value=['codex']), patch.object(f.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = '1|First.\n2|Second.'
+            path.write_text(json.dumps(data), 'utf8')
+            self.execute(*opts)
+            self.assertEqual(self.execute(*opts)['stage'], '已跳过')
+            data['review_prefixes'] = ['Box']
+            path.write_text(json.dumps(data), 'utf8')
+            run.return_value.stdout = '1|Updated.'
+            event = self.execute(*opts)
+            self.assertEqual(event['steps'][1]['status'], '已复用')
+            self.assertEqual(pysubs2.load(event['output'])[0].plaintext, 'Box this lap.\nUpdated.')
+            data['context'] = 'Changed'
+            path.write_text(json.dumps(data), 'utf8')
+            run.side_effect = [f.subprocess.CompletedProcess([],0,stdout=text)
+                               for text in ('1|Another.\n2|Second.', '1|Updated.')]
+            self.execute(*opts)
+            self.assertEqual(run.call_count,4)
 
     def test_suspect_translation_is_rechecked(self):
         rows = [dict(source='Signal [bleep] lost.',zh='信号。')]

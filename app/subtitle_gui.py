@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QLocale, QProcess, QProcessEnvironment, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFontComboBox, QGridLayout, QHBoxLayout,
     QHeaderView, QMenu, QProgressDialog, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
@@ -102,6 +102,7 @@ class SubtitleWindow(QWidget):
         self.stopping = False
         self.closing = False
         self.setWindowTitle('SubMintAI')
+        self.setWindowIcon(QIcon(str(APP / 'SubMintAI.ico')))
         if 'Microsoft YaHei' not in QFontDatabase.families() and os.environ.get('SystemRoot'):
             QFontDatabase.addApplicationFont(str(Path(os.environ['SystemRoot']) / 'Fonts/msyh.ttc'))
         self.setFont(QFont('Microsoft YaHei', 10))
@@ -137,10 +138,8 @@ class SubtitleWindow(QWidget):
         layout.setSpacing(12)
         title = QLabel('SubMintAI')
         title.setFont(QFont('Microsoft YaHei', 16, QFont.Bold))
-        self.mode_hint = QLabel()
-        self.mode_hint.setObjectName('hint')
         self.dependencies = Dependencies(self, PYTHON)
-        row(layout, title, self.mode_hint, None, self.dependencies, QLabel('界面语言'), self.ui_language)
+        row(layout, title, None, self.dependencies, QLabel('界面语言'), self.ui_language)
         self.controls = QWidget()
         options = QVBoxLayout(self.controls)
         options.setContentsMargins(0, 0, 0, 0)
@@ -148,7 +147,7 @@ class SubtitleWindow(QWidget):
         self.model = QComboBox()
         if MODEL:
             self.add_resource(self.model, MODEL, restoring=True)
-        self.scene = choice({'general': '通用', 'f1': '内置 F1'}, prefs.get('scene'))
+        self.scene = choice({'general': '通用'}, 'general')
         for combo, history, selected in [(self.model, 'models', 'model_dir'), (self.scene, 'libraries', 'library')]:
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(15)
@@ -190,7 +189,8 @@ class SubtitleWindow(QWidget):
         self.ai_model.setEditable(True)
         self.ai_model.setInsertPolicy(QComboBox.NoInsert)
         self.ai_model.lineEdit().setClearButtonEnabled(True)
-        self.ai_model.setMinimumWidth(235)
+        self.ai_model.setMinimumWidth(280)
+        self.ai_model.setMaxVisibleItems(12)
         self.ai_models = {}
         saved = prefs.get('ai_models')
         if isinstance(saved, dict):
@@ -205,10 +205,15 @@ class SubtitleWindow(QWidget):
         self.ai_settings = QWidget()
         ai_layout = QHBoxLayout(self.ai_settings)
         ai_layout.setContentsMargins(0, 0, 0, 0)
-        self.ai_hint = QLabel()
-        self.ai_hint.setObjectName('hint')
+        self.model_lists = {}
+        self.model_queries = {}
+        self.model_refresh = button('刷新模型', self.refresh_ai_models)
+        self.model_delay = QTimer(self)
+        self.model_delay.setSingleShot(True)
+        self.model_delay.timeout.connect(self.refresh_ai_models)
+        self.ai_model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.load_ai_models()
-        for widget in (QLabel('AI CLI'), self.ai_cli, QLabel('AI 模型'), self.ai_model, self.ai_hint):
+        for widget in (QLabel('AI CLI'), self.ai_cli, QLabel('AI 模型'), self.ai_model, self.model_refresh):
             ai_layout.addWidget(widget)
         ai_layout.addStretch()
         options.addWidget(self.ai_settings)
@@ -261,10 +266,7 @@ class SubtitleWindow(QWidget):
             button('指定原文字幕…', self.choose_english),
             None, button('上移', lambda: self.move_item(-1)), button('下移', lambda: self.move_item(1)),
             button('移除所选', self.remove_selected), button('清空列表', self.clear_queue))
-        self.note = QLabel()
-        self.note.setObjectName('hint')
         self.source_language.currentIndexChanged.connect(self.show_matching)
-        options.addWidget(self.note)
         layout.addWidget(self.controls)
 
         self.queue = QTreeWidget()
@@ -320,7 +322,7 @@ class SubtitleWindow(QWidget):
                 self.labels.append((widget.setToolTip, widget.toolTip()))
         for box in (self.ui_language, self.source_language, self.scene, self.language,
                     self.delivery, self.fields['position']):
-            count = {self.scene: 2, self.ui_language: 1}.get(box, box.count())
+            count = 1 if box in (self.scene, self.ui_language) else box.count()
             for i in range(count):
                 self.labels.append((lambda text, b=box, n=i: b.setItemText(n, text), box.itemText(i)))
         self.ui_language.currentIndexChanged.connect(lambda: self.change_language())
@@ -386,30 +388,96 @@ class SubtitleWindow(QWidget):
         if DUAL.get(self.language.currentData()) == code:
             self.language.setCurrentIndex(self.language.findData('en'))
         tags = {'auto': '.en、.eng、.orig', 'en': '.en、.eng', 'zh': '.orig'}.get(code, '.' + code)
-        self.note.setText(self.t(f'自动匹配同名的 {tags} 原文字幕（SRT / ASS），未找到时将识别语音。',
+        self.source_language.setToolTip(self.t(f'自动匹配同名的 {tags} 原文字幕（SRT / ASS），未找到时将识别语音。',
                                  f'Match {tags.replace("、", ", ")} subtitles (SRT / ASS) by filename, otherwise transcribe audio.'))
 
     def load_ai_models(self):
         provider = self.ai_cli.currentData()
+        self.ai_model.setEnabled(provider != 'deepseek')
+        self.model_refresh.setVisible(provider != 'deepseek')
+        self.set_model_list(self.ai_models.get(provider, '') if provider != 'deepseek' else '')
+        self.schedule_models()
+
+    def schedule_models(self):
+        self.model_delay.stop()
+        provider = self.ai_cli.currentData()
+        if self.language.currentData() in DUAL and provider != 'deepseek' and provider not in self.model_lists:
+            self.model_delay.start(150)
+
+    def refresh_ai_models(self):
+        provider = self.ai_cli.currentData()
+        if provider == 'deepseek' or provider in self.model_queries or self.language.currentData() not in DUAL:
+            return
+        self.model_delay.stop()
+        worker = QProcess(self)
+        self.model_queries[provider] = worker
+        worker.finished.connect(lambda code, _: self.models_ready(provider, worker, code))
+        worker.errorOccurred.connect(lambda err: self.models_ready(provider, worker, -1)
+                                     if err == QProcess.FailedToStart else None)
+        timeout = QTimer(worker)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(worker.kill)
+        timeout.start(25000)
+        self.show_ai_hint()
+        worker.start(str(PYTHON), ['-B', str(APP / 'provider_models.py'), provider])
+
+    def models_ready(self, provider, worker, code):
+        if self.model_queries.get(provider) is not worker:
+            return
+        del self.model_queries[provider]
+        try:
+            result = json.loads(bytes(worker.readAllStandardOutput())) if not code else {}
+            models = result['models']
+            if not isinstance(models, list) or not models or not all(model_id(m) for m in models):
+                raise ValueError()
+            source = result['source']
+            if source not in ('cli', 'local', 'cache'):
+                raise ValueError()
+            self.model_lists[provider] = (models, source)
+        except (KeyError, ValueError, TypeError):
+            previous = self.model_lists.get(provider)
+            if previous and previous[1] != 'preset':
+                self.model_lists[provider] = (previous[0], 'cache')
+            else:
+                self.model_lists[provider] = (AI_MODELS[provider], 'preset')
+        worker.deleteLater()
+        if provider == self.ai_cli.currentData():
+            self.set_model_list(self.ai_model.currentText())
+
+    def set_model_list(self, text):
+        provider = self.ai_cli.currentData()
+        models, _ = self.model_lists.get(provider, ((), ''))
+        editor = self.ai_model.lineEdit()
+        cursor = editor.cursorPosition()
         self.ai_model.blockSignals(True)
         self.ai_model.clear()
-        self.ai_model.addItems(AI_MODELS[provider])
-        self.ai_model.setCurrentIndex(-1)
-        self.ai_model.setEditText(self.ai_models.get(provider, '') if AI_MODELS[provider] else '')
+        self.ai_model.addItems(models)
+        self.ai_model.setCurrentIndex(self.ai_model.findText(text))
+        self.ai_model.setEditText(text)
+        editor.setCursorPosition(cursor if editor.hasFocus() else len(text))
         self.ai_model.blockSignals(False)
-        self.ai_model.setEnabled(bool(AI_MODELS[provider]))
         self.show_ai_hint()
 
     def show_ai_hint(self):
-        if self.ai_cli.currentData() == 'deepseek':
+        provider = self.ai_cli.currentData()
+        busy = provider in self.model_queries
+        self.model_refresh.setEnabled(not busy)
+        self.model_refresh.setText(self.t('刷新中…', 'Refreshing…') if busy else self.t('刷新模型', 'Refresh models'))
+        if provider == 'deepseek':
             placeholder = self.t('使用 DSH 配置的模型', 'Use DSH configuration')
             hint = self.t('请在 DeepSeek Harness 中配置翻译和校对模型。', 'Set the model in DeepSeek Harness.')
         else:
             placeholder = self.t('使用 CLI 默认模型', 'Use CLI default')
-            hint = self.t('翻译和校对共用，可输入模型 ID，清空恢复默认。',
-                          'Translation and review share this model. Type an ID or clear to reset.')
+            source = self.model_lists.get(provider, ((), ''))[1]
+            hint = {
+                'cache': self.t('使用缓存的模型列表。', 'Using cached models.'),
+                'local': self.t('来自本地配置或安装包，账号权限可能不同。', 'Local suggestions. Account access may vary.'),
+                'preset': self.t('未获取到模型列表，显示示例。', 'Catalog unavailable. Showing examples.'),
+                'cli': self.t('来自所选 CLI。', 'Reported by the selected CLI.'),
+            }.get(source, '')
+            hint += self.t('可输入模型 ID，清空恢复默认。', ' Type a model ID or clear to reset.')
         self.ai_model.lineEdit().setPlaceholderText(placeholder)
-        self.ai_hint.setText(hint)
+        self.ai_model.setToolTip(hint)
 
     def remember_ai_model(self, text):
         try:
@@ -418,6 +486,7 @@ class SubtitleWindow(QWidget):
             pass
 
     def show_secondary(self):
+        self.schedule_models()
         self.ai_settings.setVisible(self.language.currentData() in DUAL)
         for widget in self.secondary:
             widget.setVisible(self.language.currentData() in DUAL)
@@ -426,7 +495,7 @@ class SubtitleWindow(QWidget):
         styled = self.format.currentData() == 'ass'
         self.toggle.setVisible(styled)
         self.panel.setVisible(styled and self.toggle.isChecked())
-        self.mode_hint.setText(self.t('仅保留原画、全部原音轨和新字幕，不重新编码，不带原字幕轨', 'Copy video and all audio without re-encoding. Replace subtitles.') if self.delivery.currentData() == 'mkv'
+        self.delivery.setToolTip(self.t('仅保留原画、全部原音轨和新字幕，不重新编码，不带原字幕轨', 'Copy video and all audio without re-encoding. Replace subtitles.') if self.delivery.currentData() == 'mkv'
                                else self.t('单独保存字幕，原视频保持不变', 'Save subtitles separately. Keep the original video unchanged.'))
 
     def options(self):
@@ -438,7 +507,7 @@ class SubtitleWindow(QWidget):
             values['ai_model'] = self.ai_model.currentText().strip()
         if self.model.currentData():
             values['model_dir'] = self.model.currentData()
-        if scene not in ('general', 'f1'):
+        if scene != 'general':
             values.update(scene='general', library=scene)
         for name, widget in self.fields.items():
             if isinstance(widget, QFontComboBox):
@@ -458,7 +527,7 @@ class SubtitleWindow(QWidget):
             atomic_json(self.state, dict(settings, ai_models=self.ai_models, ui_language=self.ui_language.currentData(),
                         directory=self.output.text().strip(), pending=pending,
                         models=[self.model.itemData(i) for i in range(self.model.count())],
-                        libraries=[self.scene.itemData(i) for i in range(2, self.scene.count())]))
+                        libraries=[self.scene.itemData(i) for i in range(1, self.scene.count())]))
         except OSError as exc:
             self.detail.setText(self.t(f'无法保存队列，请检查目录权限或剩余空间。{exc}', f'Cannot save queue. Check permissions and disk space. {exc}'))
 
@@ -490,21 +559,34 @@ class SubtitleWindow(QWidget):
             self.save()
 
     def run_download(self, label, script, argument, progress=False):
-        dialog = QProgressDialog(label, self.t('取消', 'Cancel'), 0, 100 if progress else 0, self)
+        initial = label if progress else label + '\n' + self.t('正在获取文件信息…', 'Getting file sizes…')
+        dialog = QProgressDialog(initial, self.t('取消', 'Cancel'), 0, 100 if progress else 0, self)
+        dialog.setWindowTitle('SubMintAI')
+        dialog.setWindowIcon(self.windowIcon())
+        dialog.setMinimumWidth(360)
         worker = QProcess(dialog)
         worker.setProcessEnvironment(self.process.processEnvironment())
 
         def update():
             while worker.canReadLine():
                 try:
-                    value = json.loads(bytes(worker.readLine()))['percent']
+                    event = json.loads(bytes(worker.readLine()))
+                    value = event['percent']
                 except (ValueError, KeyError, TypeError):
                     continue
-                if type(value) is int and 0 <= value < 100:
-                    dialog.setValue(value)
+                if type(value) is not int or not 0 <= value < 100:
+                    continue
+                done, total = event.get('done'), event.get('total')
+                if type(done) is int and type(total) is int and 0 <= done <= total and total > 0:
+                    status = f'{done / 1e6:,.1f} / {total / 1e6:,.1f} MB'
+                    if done == total:
+                        status += self.t(' · 校验中…', ' · Verifying…')
+                    dialog.setLabelText(label + '\n' + status)
+                if not dialog.maximum():
+                    dialog.setRange(0, 100)
+                dialog.setValue(value)
 
-        if progress:
-            worker.readyReadStandardOutput.connect(update)
+        worker.readyReadStandardOutput.connect(update)
         worker.finished.connect(lambda code, status: dialog.done(1 if code == 0 and status == QProcess.NormalExit else 2))
         worker.errorOccurred.connect(lambda _: dialog.done(2))
         worker.start(str(PYTHON), [str(APP / script), str(argument)])
@@ -916,6 +998,10 @@ class SubtitleWindow(QWidget):
                 else:
                     event.accept()
             return
+        self.model_delay.stop()
+        for worker in list(self.model_queries.values()):
+            worker.kill()
+            worker.waitForFinished(1000)
         self.dependencies.shutdown()
         self.save()
         event.accept()
@@ -924,6 +1010,8 @@ class SubtitleWindow(QWidget):
 def main(argv=None):
     argv = sys.argv if argv is None else argv
     app = QApplication(argv)
+    app.setApplicationName('SubMintAI')
+    app.setWindowIcon(QIcon(str(APP / 'SubMintAI.ico')))
     window = SubtitleWindow()
     if len(argv) > 1:
         window.add(argv[1:])

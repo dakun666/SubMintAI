@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
@@ -43,6 +43,48 @@ class QueueTests(unittest.TestCase):
             self.window.read()
             self.window.read()
 
+    def test_dynamic_models_preserve_edits_and_ignore_late_results(self):
+        w = self.window
+        w.language.setCurrentIndex(w.language.findData('bilingual'))
+        self.assertTrue(w.model_delay.isActive())
+        w.model_delay.stop()
+        query = Mock()
+        query.readAllStandardOutput.return_value = b'{"models":["codex-one","codex-two"],"source":"cli"}'
+        w.model_queries['codex'] = query
+        w.ai_cli.setCurrentIndex(w.ai_cli.findData('claude'))
+        w.model_delay.stop()
+        w.ai_model.setEditText('custom')
+        w.models_ready('codex', query, 0)
+        self.assertEqual('custom', w.ai_model.currentText())
+        self.assertEqual(-1, w.ai_model.findText('codex-one'))
+        w.ai_cli.setCurrentIndex(w.ai_cli.findData('codex'))
+        self.assertEqual(['codex-one', 'codex-two'], [w.ai_model.itemText(i) for i in range(w.ai_model.count())])
+        self.assertEqual('', w.ai_model.currentText())
+        w.ai_model.setEditText('my-choice')
+        for code in (0, 1):
+            w.model_queries['codex'] = query
+            w.models_ready('codex', query, code)
+            self.assertEqual('my-choice', w.ai_model.currentText())
+            self.assertEqual(2, w.ai_model.count())
+        self.assertEqual('cache', w.model_lists['codex'][1])
+        w.ai_cli.setCurrentIndex(w.ai_cli.findData('deepseek'))
+        self.assertFalse(w.model_delay.isActive())
+        self.assertTrue(w.model_refresh.isHidden())
+
+    def test_model_worker_and_refresh(self):
+        w = self.window
+        script = self.root/'provider_models.py'
+        script.write_text('import json,sys; print(json.dumps(dict(models=[sys.argv[1]+"-new"],source="cli")))')
+        with patch.object(gui, 'APP', self.root):
+            w.language.setCurrentIndex(w.language.findData('bilingual'))
+            w.model_refresh.click()
+            self.assertFalse(w.model_refresh.isEnabled())
+            self.assertTrue(w.model_queries['codex'].waitForFinished(5000))
+            self.assertTrue(w.model_refresh.isEnabled())
+            self.assertEqual('codex-new', w.ai_model.itemText(0))
+            self.assertEqual('', w.ai_model.currentText())
+            self.assertNotIn('ai_model', w.options())
+
     def test_translation_settings(self):
         w = self.window
         self.assertTrue(w.ai_settings.isHidden())
@@ -54,7 +96,7 @@ class QueueTests(unittest.TestCase):
         w.ai_model.setEditText('my-model')
         w.ai_cli.setCurrentIndex(w.ai_cli.findData('claude'))
         self.assertEqual('', w.ai_model.currentText())
-        w.ai_model.setCurrentIndex(w.ai_model.findText('sonnet'))
+        w.ai_model.setEditText('sonnet')
         w.ai_cli.setCurrentIndex(w.ai_cli.findData('deepseek'))
         self.assertFalse(w.ai_model.isEnabled())
         self.assertNotIn('ai_model', w.options())
@@ -215,19 +257,19 @@ class QueueTests(unittest.TestCase):
 
     def test_source_language_and_scene(self):
         w = self.window
-        self.assertIn('.orig', w.note.text())
+        self.assertIn('.orig', w.source_language.toolTip())
         self.assertEqual(['auto', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'zh'],
                          [w.source_language.itemData(i) for i in range(w.source_language.count())])
-        w.scene.setCurrentIndex(w.scene.findData('f1'))
+        self.assertEqual(1, w.scene.count())
         self.assertEqual('auto', w.source_language.currentData())
         w.source_language.setCurrentIndex(w.source_language.findData('ja'))
-        self.assertIn('.ja', w.note.text())
-        self.assertNotIn('.en', w.note.text())
+        self.assertIn('.ja', w.source_language.toolTip())
+        self.assertNotIn('.en', w.source_language.toolTip())
         w.language.setCurrentIndex(w.language.findData('en'))
         self.assertEqual('仅原文', w.language.currentText())
         w.begin()
         args = self.worker.call_args.args[1]
-        self.assertEqual('f1', args[args.index('--scene') + 1])
+        self.assertEqual('general', args[args.index('--scene') + 1])
         self.assertEqual('ja', args[args.index('--source-language') + 1])
         w.stop()
         w.finished(1, gui.QProcess.CrashExit)
@@ -256,7 +298,7 @@ class QueueTests(unittest.TestCase):
             w.choose_model()
             w.choose_library()
             w.choose_library()
-            self.assertEqual(3, w.scene.count())
+            self.assertEqual(2, w.scene.count())
             self.assertEqual('Workshop', w.scene.currentText())
             self.assertEqual('my-whisper', w.model.currentText())
             self.assertEqual([str(library)], gui.preferences(self.state)['libraries'])
@@ -273,11 +315,11 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(w.options(), restored.options())
             self.assertEqual(1, restored.model.count())
             restored.model.setCurrentIndex(-1)
-            restored.scene.setCurrentIndex(1)
+            restored.scene.setCurrentIndex(0)
             self.assertNotIn('model_dir', restored.options())
             self.assertNotIn('library', restored.options())
-            self.assertEqual('f1', restored.options()['scene'])
-            restored.scene.setCurrentIndex(2)
+            self.assertEqual('general', restored.options()['scene'])
+            restored.scene.setCurrentIndex(1)
             self.assertEqual(str(library), restored.options()['library'])
         with patch.object(gui.QMessageBox, 'warning') as warning:
             w.add_resource(w.model, self.root / 'missing-model')
@@ -351,7 +393,7 @@ class QueueTests(unittest.TestCase):
         w.delivery.setCurrentIndex(w.delivery.findData('mkv'))
         self.assertTrue(w.panel.isHidden())
         self.assertTrue(w.toggle.isHidden())
-        self.assertIn('不重新编码', w.mode_hint.text())
+        self.assertIn('不重新编码', w.delivery.toolTip())
         w.begin()
         args = self.worker.call_args.args[1]
         self.assertEqual('srt', args[args.index('--format') + 1])
