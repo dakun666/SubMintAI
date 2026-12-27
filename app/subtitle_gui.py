@@ -1,10 +1,7 @@
 """Desktop queue for ASS and SRT subtitle exports."""
 import json
 import os
-import shutil
 import sys
-import sysconfig
-import tempfile
 import time
 from pathlib import Path
 
@@ -16,10 +13,13 @@ from PySide6.QtWidgets import (
     QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from subtitle_inputs import EXPORTS, FORMATS, LANGUAGES, videos
 from subtitle_timing import clock_text
 from runtime_io import atomic_json
 from subtitle_library import load_library, validate_model
-from subtitle_paths import CUDA_DIR, LOCAL_CUDA, LOCAL_FFMPEG, MODEL
+from subtitle_paths import DEFAULT_FONT, MODEL
+from runtime_install import InstallError, install_runtime
+from process_control import new_worker, stop_worker, taskkill_command, terminate_tree
 from subtitle_messages import LABELS, english_message
 from ai_cli import MODELS as AI_MODELS, PROVIDERS, model_id
 from dependency_ui import Dependencies
@@ -27,13 +27,9 @@ from download_model import MODELS, download_folder
 
 APP = Path(__file__).resolve().parent
 STATE = APP.parent / 'control/subtitle-queue.json'
-PYTHON = Path(sys.executable).with_name('python.exe')
-if not PYTHON.is_file():
-    PYTHON = Path(sys.executable)
-FORMATS = ('.mp4', '.mkv', '.mov', '.avi', '.webm', '.m4v', '.ts', '.m2ts')
-LANGUAGES = {'en': '英语', 'ja': '日语', 'ko': '韩语', 'fr': '法语', 'de': '德语', 'es': '西班牙语', 'zh': '中文'}
-EXPORTS = tuple(f'.{prefix}{lang}.{ext}.mkv' for lang in (*LANGUAGES, 'orig')
-                for prefix in ('', 'zh-', 'en-') for ext in ('ass', 'srt'))
+PYTHON = Path(sys.executable)
+if sys.platform == 'win32' and PYTHON.with_name('python.exe').is_file():
+    PYTHON = PYTHON.with_name('python.exe')
 ROLE = Qt.ItemDataRole.UserRole
 RAW = ROLE + 1
 DUAL = {'bilingual': 'zh', 'bilingual-en': 'en'}
@@ -53,17 +49,6 @@ def preferences(path):
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
-
-
-def videos(paths):
-    for path in map(Path, paths):
-        folder = path.is_dir()
-        files = sorted(path.rglob('*')) if folder else [path]
-        for file in files:
-            if folder and file.name.lower().endswith(EXPORTS):
-                continue
-            if file.suffix.lower() in FORMATS and file.is_file():
-                yield file.resolve()
 
 
 def button(label, action):
@@ -103,9 +88,10 @@ class SubtitleWindow(QWidget):
         self.closing = False
         self.setWindowTitle('SubMintAI')
         self.setWindowIcon(QIcon(str(APP / 'SubMintAI.ico')))
-        if 'Microsoft YaHei' not in QFontDatabase.families() and os.environ.get('SystemRoot'):
+        if sys.platform == 'win32' and DEFAULT_FONT not in QFontDatabase.families() and os.environ.get('SystemRoot'):
             QFontDatabase.addApplicationFont(str(Path(os.environ['SystemRoot']) / 'Fonts/msyh.ttc'))
-        self.setFont(QFont('Microsoft YaHei', 10))
+        family = DEFAULT_FONT if DEFAULT_FONT in QFontDatabase.families() else QApplication.font().family()
+        self.setFont(QFont(family, 10))
         self.resize(1000, 700)
         self.setAcceptDrops(True)
         self.setStyleSheet("""
@@ -137,7 +123,7 @@ class SubtitleWindow(QWidget):
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(12)
         title = QLabel('SubMintAI')
-        title.setFont(QFont('Microsoft YaHei', 16, QFont.Bold))
+        title.setFont(QFont(family, 16, QFont.Bold))
         self.dependencies = Dependencies(self, PYTHON)
         row(layout, title, None, self.dependencies, QLabel('界面语言'), self.ui_language)
         self.controls = QWidget()
@@ -228,8 +214,8 @@ class SubtitleWindow(QWidget):
         self.secondary = []
         for i, (name, label, size) in enumerate([('font', '主字体', 48), ('en_font', '第二行字体', 32)]):
             font = QFontComboBox()
-            family = prefs.get(name)
-            font.setCurrentFont(QFont(family if isinstance(family, str) else 'Microsoft YaHei'))
+            saved_font = prefs.get(name)
+            font.setCurrentFont(QFont(saved_font if isinstance(saved_font, str) else family))
             spin = QSpinBox()
             spin.setRange(1, 300)
             value = prefs.get(name + '_size')
@@ -305,13 +291,14 @@ class SubtitleWindow(QWidget):
         row(layout, self.summary, None, self.open, self.pause, self.start)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
-        self.process = QProcess(self)
+        self.process = new_worker(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert('PYTHONIOENCODING', 'utf-8')
         env.insert('PYTHONUTF8', '1')
         self.process.setProcessEnvironment(env)
         self.process.setProcessChannelMode(QProcess.MergedChannels)
         self.process.readyReadStandardOutput.connect(self.read)
+        self.process.started.connect(self.stop_tree)
         self.process.finished.connect(self.finished)
         self.process.errorOccurred.connect(self.error)
         self.labels = []
@@ -409,14 +396,14 @@ class SubtitleWindow(QWidget):
         if provider == 'deepseek' or provider in self.model_queries or self.language.currentData() not in DUAL:
             return
         self.model_delay.stop()
-        worker = QProcess(self)
+        worker = new_worker(self)
         self.model_queries[provider] = worker
         worker.finished.connect(lambda code, _: self.models_ready(provider, worker, code))
         worker.errorOccurred.connect(lambda err: self.models_ready(provider, worker, -1)
                                      if err == QProcess.FailedToStart else None)
         timeout = QTimer(worker)
         timeout.setSingleShot(True)
-        timeout.timeout.connect(worker.kill)
+        timeout.timeout.connect(lambda: stop_worker(worker))
         timeout.start(25000)
         self.show_ai_hint()
         worker.start(str(PYTHON), ['-B', str(APP / 'provider_models.py'), provider])
@@ -564,7 +551,7 @@ class SubtitleWindow(QWidget):
         dialog.setWindowTitle('SubMintAI')
         dialog.setWindowIcon(self.windowIcon())
         dialog.setMinimumWidth(360)
-        worker = QProcess(dialog)
+        worker = new_worker(dialog)
         worker.setProcessEnvironment(self.process.processEnvironment())
 
         def update():
@@ -591,9 +578,7 @@ class SubtitleWindow(QWidget):
         worker.errorOccurred.connect(lambda _: dialog.done(2))
         worker.start(str(PYTHON), [str(APP / script), str(argument)])
         result = dialog.exec()
-        if worker.state() != QProcess.NotRunning:
-            worker.kill()
-            worker.waitForFinished()
+        stop_worker(worker)
         dialog.deleteLater()
         return result
 
@@ -610,53 +595,32 @@ class SubtitleWindow(QWidget):
         if self.current or not self.dependencies.media_missing():
             return
         label = self.t('正在下载并校验 FFmpeg…', 'Downloading and verifying FFmpeg…')
-        self.install_runtime('FFmpeg', LOCAL_FFMPEG, 'download_ffmpeg.py', label, 400)
+        self.install_runtime('ffmpeg', 'FFmpeg', label)
 
     def download_cuda(self):
         if self.current or self.dependencies.results.get('cuda') != 'runtime':
             return
         title = self.t('GPU 运行库', 'GPU libraries')
-        if CUDA_DIR != LOCAL_CUDA or LOCAL_CUDA.exists():
-            QMessageBox.warning(self, title, self.t(
-                '已指定自定义运行库或本地目录已存在。请检查 SUBTITLE_CUDA_DIR、显卡驱动和运行库，程序不会覆盖已有文件。',
-                'A custom path or local installation exists. Check SUBTITLE_CUDA_DIR, drivers and libraries. No files were overwritten.'))
-            return
         label = self.t('正在下载并校验 NVIDIA 运行库…', 'Downloading and verifying NVIDIA libraries…')
-        self.install_runtime(title, LOCAL_CUDA, 'download_cuda.py', label, 3000)
+        self.install_runtime('cuda', title, label, accept_nvidia_license=True)
 
-    def install_runtime(self, title, destination, script, label, space_mb):
-        if sysconfig.get_platform() != 'win-amd64':
-            QMessageBox.warning(self, title, self.t('仅支持 Windows x64。', 'Requires Windows x64.'))
-            return
+    def install_runtime(self, component, title, label, *, accept_nvidia_license=False):
         try:
-            destination.parent.mkdir(exist_ok=True)
-            if shutil.disk_usage(destination.parent).free < space_mb * 1_000_000:
-                QMessageBox.warning(self, title, self.t(f'请预留 {space_mb} MB 空间。',
-                                                       f'Free up at least {space_mb} MB of disk space.'))
-                return
-            with tempfile.TemporaryDirectory(dir=destination.parent, prefix='install-') as work:
-                result = self.run_download(label, script, work, progress=True)
-                if result == 0:
-                    return
-                if result != 1:
-                    raise OSError('Download failed')
-                staged = Path(work) / destination.name
-                backup = None
-                if destination == LOCAL_FFMPEG and destination.is_dir():
-                    backup = destination.with_name(f'ffmpeg-backup-{time.time_ns()}')
-                    destination.rename(backup)
-                try:
-                    staged.rename(destination)
-                except OSError:
-                    if backup:
-                        backup.rename(destination)
-                    raise
+            installed = install_runtime(component, accept_nvidia_license=accept_nvidia_license,
+                                        run_download=lambda script, work: self.run_download(label, script, work, progress=True))
+        except InstallError as exc:
+            QMessageBox.warning(self, title, self.t(exc.zh, str(exc)))
+            return
+        except RuntimeError as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return
         except OSError:
             QMessageBox.warning(self, title, self.t(
                 '下载、校验或安装失败。请检查网络、目录权限和磁盘空间。',
                 'Download, verification or installation failed. Check network access, permissions and free space.'))
             return
-        self.dependencies.scan()
+        if installed:
+            self.dependencies.scan()
 
     def choose_model(self):
         folder = QFileDialog.getExistingDirectory(self, self.t('选择本机 CTranslate2 Whisper 模型文件夹', 'Choose a local CTranslate2 Whisper model folder'))
@@ -967,19 +931,21 @@ class SubtitleWindow(QWidget):
         self.stopping = True
         self.pause.setEnabled(False)
         self.report('停止中', '正在停止当前任务及其子进程…')
-        if self.process.state() == QProcess.Starting:
-            self.process.started.connect(self.stop_tree, Qt.SingleShotConnection)
-        else:
+        if self.process.state() != QProcess.Starting:
             self.stop_tree()
 
     def stop_tree(self):
         pid = self.process.processId()
-        if pid:
+        if not self.stopping or not pid:
+            return
+        if sys.platform == 'win32':
             self.killer = QProcess(self)
             self.killer.finished.connect(self.stopped)
             self.killer.errorOccurred.connect(lambda _: self.stopped(-1))
-            self.killer.start(str(Path(os.environ['SystemRoot']) / 'System32/taskkill.exe'),
-                              ['/PID', str(pid), '/T', '/F'])
+            exe, *args = taskkill_command(pid)
+            self.killer.start(exe, args)
+        elif not terminate_tree(pid):
+            self.stopped(-1)
 
     def stopped(self, code):
         if code and self.stopping and self.current and self.process.state() == QProcess.Running:
@@ -991,17 +957,15 @@ class SubtitleWindow(QWidget):
     def closeEvent(self, event):
         if self.current:
             event.ignore()
-            if not self.stopping and QMessageBox.question(self, self.t('正在处理', 'Processing'), self.t('停止并保留队列后关闭？', 'Stop processing, save the queue and close?')) == QMessageBox.Yes:
-                if self.current:
-                    self.closing = True
-                    self.stop()
-                else:
-                    event.accept()
-            return
+            if self.stopping or QMessageBox.question(self, self.t('正在处理', 'Processing'), self.t('停止并保留队列后关闭？', 'Stop processing, save the queue and close?')) != QMessageBox.Yes:
+                return
+            if self.current:
+                self.closing = True
+                self.stop()
+                return
         self.model_delay.stop()
         for worker in list(self.model_queries.values()):
-            worker.kill()
-            worker.waitForFinished(1000)
+            stop_worker(worker)
         self.dependencies.shutdown()
         self.save()
         event.accept()

@@ -29,7 +29,7 @@ class FFmpegDownloadTests(unittest.TestCase):
             ff.download(target)
             self.assertEqual(check.call_args_list, [call(name, target/(name+'.exe')) for name in ff.TOOLS])
             self.assertEqual({p.name for p in target.iterdir()}, {'ffmpeg.exe','ffprobe.exe','LICENSE'})
-            with patch.object(paths, 'LOCAL_FFMPEG', target):
+            with patch.object(paths, 'LOCAL_FFMPEG', target), patch.object(sys, 'platform', 'win32'):
                 for name in ff.TOOLS:
                     self.assertEqual(paths.tool(name), target/(name+'.exe'))
             fetch.return_value = io.BytesIO(content)

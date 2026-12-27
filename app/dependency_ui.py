@@ -1,11 +1,14 @@
 """Non-blocking desktop dependency checks and per-feature installation help."""
 import json
+import sys
+import sysconfig
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer
 from PySide6.QtWidgets import QDialog, QGridLayout, QLabel, QMessageBox, QPushButton
 
 from ai_cli import PROVIDERS
+from process_control import new_worker, stop_worker
 
 SETUP_URLS = {
     'codex': 'https://developers.openai.com/codex/cli/',
@@ -30,12 +33,12 @@ class Dependencies(QPushButton):
         self.owner = window
         self.python = str(python)
         self.results = {}
-        self.worker = QProcess(self)
+        self.worker = new_worker(self)
         self.worker.finished.connect(self.finished)
         self.worker.errorOccurred.connect(self.error)
         self.timeout = QTimer(self)
         self.timeout.setSingleShot(True)
-        self.timeout.timeout.connect(self.worker.kill)
+        self.timeout.timeout.connect(self.shutdown)
         self.clicked.connect(self.details)
 
     def scan(self):
@@ -68,7 +71,7 @@ class Dependencies(QPushButton):
         item = w.delivery.model().item(w.delivery.findData('mkv'))
         item.setEnabled(not self.media_missing())
         env = w.process.processEnvironment()
-        if data.get('cuda'):
+        if sys.platform == 'darwin' or data.get('cuda'):
             env.insert('SUBMINT_CPU_ONLY', '1')
         else:
             env.remove('SUBMINT_CPU_ONLY')
@@ -84,7 +87,8 @@ class Dependencies(QPushButton):
         busy = self.worker.state() != QProcess.NotRunning
         self.setEnabled(not busy)
         selected = self.owner.ai_cli.currentData()
-        count = sum((self.media_missing(), bool(self.results.get('cuda')), bool(self.results.get(selected))))
+        count = sum((self.media_missing(), sys.platform != 'darwin' and bool(self.results.get('cuda')),
+                     bool(self.results.get(selected))))
         if busy:
             text = t('检测环境中…', 'Checking…')
         elif count:
@@ -103,7 +107,12 @@ class Dependencies(QPushButton):
         grid = QGridLayout(dialog)
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(8)
+        windows_x64 = sysconfig.get_platform() == 'win-amd64'
         for i, (key, (name, url)) in enumerate(TOOLS.items()):
+            if key == 'cuda' and sys.platform == 'darwin':
+                grid.addWidget(QLabel(t('语音识别', 'Transcription')), i, 0)
+                grid.addWidget(QLabel('CPU'), i, 1)
+                continue
             reason = self.results.get(key)
             status = {'': t('可用', 'Ready'), 'missing': t('未安装', 'Missing'),
                       'runtime': t('运行库不可用', 'Runtime unavailable'),
@@ -122,25 +131,32 @@ class Dependencies(QPushButton):
             link = QLabel(f'<a href="{url}">'+t('安装说明', 'Setup guide')+'</a>')
             link.setOpenExternalLinks(True)
             grid.addWidget(link, i, 2)
-        note = QLabel(t(
-            '• 提取音频和内挂 MKV 需要 FFmpeg。已有原文字幕仍可导出外挂文件。\n'
-            '• GPU 加速需要兼容的 NVIDIA 驱动、CUDA 12 的 cuBLAS 和 cuDNN 9。不可用时自动使用 CPU。\n'
-            '• 翻译和校对只需安装并配置所选的 AI 命令行工具。仅检查命令是否存在，不验证账号或额度。\n'
-            '• 修改系统环境变量后请重启程序。其他安装完成后可重新检测。',
-            '• FFmpeg is needed for audio extraction and MKV output. Existing subtitles can still be exported.\n'
-            '• GPU acceleration needs an NVIDIA driver, cuBLAS for CUDA 12 and cuDNN 9. Otherwise CPU is used.\n'
-            '• Install and configure the selected AI CLI for translation and review. Only command availability is checked.\n'
-            '• Restart after changing environment variables. Otherwise, recheck after installation.'))
+        notes = [t('提取音频和内挂 MKV 需要 FFmpeg。已有原文字幕仍可导出外挂文件。',
+                   'FFmpeg is needed for audio extraction and MKV output. Existing subtitles can still be exported.')]
+        if sys.platform == 'darwin':
+            notes.append(t('可通过 Homebrew 运行 brew install ffmpeg。macOS 使用 CPU 识别语音。',
+                           'Install FFmpeg with Homebrew using brew install ffmpeg. macOS uses the CPU for transcription.'))
+        elif sys.platform.startswith('linux'):
+            notes.append(t('请用发行版的软件包管理器安装 FFmpeg，并确保命令可通过 PATH 找到。',
+                           'Install FFmpeg with your distribution’s package manager and make sure it is on PATH.'))
+        if sys.platform != 'darwin':
+            notes.append(t('GPU 加速需要兼容的 NVIDIA 驱动、CUDA 12 的 cuBLAS 和 cuDNN 9。不可用时自动使用 CPU。',
+                           'GPU acceleration needs an NVIDIA driver, cuBLAS for CUDA 12 and cuDNN 9. Otherwise CPU is used.'))
+        notes.append(t('翻译和校对只需安装并配置所选的 AI 命令行工具。仅检查命令是否存在，不验证账号或额度。',
+                       'Install and configure the selected AI CLI for translation and review. Only command availability is checked.'))
+        notes.append(t('修改系统环境变量后请重启程序。其他安装完成后可重新检测。',
+                       'Restart after changing environment variables. Otherwise, recheck after installation.'))
+        note = QLabel('\n'.join('• ' + text for text in notes))
         note.setWordWrap(True)
         note.setMinimumWidth(440)
         grid.addWidget(note, len(TOOLS), 0, 1, 3)
-        if self.media_missing():
+        if windows_x64 and self.media_missing():
             install = QPushButton(t('下载安装 FFmpeg', 'Download and install FFmpeg'))
             install.setEnabled(w.current is None)
             install.setAutoDefault(False)
             install.clicked.connect(lambda: dialog.done(INSTALL_FFMPEG))
             grid.addWidget(install, len(TOOLS) + 1, 0)
-        if self.results.get('cuda') == 'runtime':
+        if windows_x64 and self.results.get('cuda') == 'runtime':
             download = QPushButton(t('下载 GPU 运行库…', 'Download GPU libraries…'))
             download.setEnabled(w.current is None)
             download.setAutoDefault(False)
@@ -171,6 +187,4 @@ class Dependencies(QPushButton):
                 w.download_cuda()
 
     def shutdown(self):
-        if self.worker.state() != QProcess.NotRunning:
-            self.worker.kill()
-            self.worker.waitForFinished(1500)
+        stop_worker(self.worker)

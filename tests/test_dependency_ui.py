@@ -12,6 +12,8 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import subtitle_gui as gui
 import fast_subtitles as pipeline
+import dependency_ui
+import runtime_install
 from dependency_ui import CHECKS, QDialog, QMessageBox, TOOLS
 
 
@@ -29,6 +31,30 @@ class DependencyGates(unittest.TestCase):
         self.w = gui.SubtitleWindow(self.root/'state.json')
         self.addCleanup(self.w.deleteLater)
         self.w.add([self.video])
+        platform = patch.object(dependency_ui, 'sys', platform='win32')
+        self.platform = platform.start()
+        self.addCleanup(platform.stop)
+        build = patch('sysconfig.get_platform', return_value='win-amd64')
+        self.build = build.start()
+        self.addCleanup(build.stop)
+
+    def test_posix_setup_guidance_and_cpu_fallback(self):
+        w = self.w
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+        for platform, text in [('darwin', 'brew install ffmpeg'), ('linux', 'package manager')]:
+            self.platform.platform = platform
+            self.build.return_value = platform
+            w.dependencies.apply(dict.fromkeys(CHECKS, '') | dict(ffmpeg='missing', cuda='runtime'))
+            with patch.object(QDialog, 'exec', return_value=QDialog.Rejected):
+                w.dependencies.details()
+            grid = w.findChildren(QDialog)[-1].layout()
+            self.assertIn(text, grid.itemAtPosition(len(TOOLS), 0).widget().text())
+            self.assertIsNone(grid.itemAtPosition(len(TOOLS) + 1, 0))
+            self.assertIsNone(grid.itemAtPosition(len(TOOLS) + 1, 1))
+            self.assertEqual(w.process.processEnvironment().value('SUBMINT_CPU_ONLY'), '1')
+            if platform == 'darwin':
+                self.assertEqual(grid.itemAtPosition(1, 1).widget().text(), 'CPU')
+                self.assertEqual(w.dependencies.text(), 'Dependencies · 1 unavailable')
 
     def test_only_selected_cli_counts_but_details_list_all(self):
         w = self.w
@@ -92,14 +118,14 @@ class DependencyGates(unittest.TestCase):
             (folder/'ffprobe.exe').touch()
             return 1
 
-        with patch.object(gui, 'LOCAL_FFMPEG', dest), patch.object(w.dependencies, 'scan') as scan, \
+        with patch.object(runtime_install, 'LOCAL_FFMPEG', dest), patch.object(w.dependencies, 'scan') as scan, \
                 patch.object(w, 'run_download') as download, patch.object(QMessageBox, 'warning') as warning, \
-                patch.object(gui.shutil, 'disk_usage') as usage:
+                patch('shutil.disk_usage') as usage:
             usage.return_value.free = 500_000_000
             download.return_value = 0
             w.download_ffmpeg()
             warning.assert_not_called()
-            download.return_value = 1  # Missing staged directory must roll back.
+            download.return_value = 1  # Missing staged directory must leave the original intact.
             w.download_ffmpeg()
             self.assertTrue((dest/'previous').is_file())
             warning.assert_called_once()
@@ -179,9 +205,9 @@ class DependencyGates(unittest.TestCase):
         dest = self.root/'.submint/cuda-runtime'
         script = self.root/'download_cuda.py'
         script.write_text("import sys; sys.exit(1)", encoding='utf8')
-        with patch.multiple(gui, APP=self.root, CUDA_DIR=dest, LOCAL_CUDA=dest), \
+        with patch.object(gui, 'APP', self.root), patch.multiple(runtime_install, CUDA_DIR=dest, LOCAL_CUDA=dest), \
                 patch.object(w.dependencies, 'scan') as scan, patch.object(QMessageBox, 'warning') as warning, \
-                patch.object(gui.shutil, 'disk_usage') as usage:
+                patch('shutil.disk_usage') as usage:
             usage.return_value.free = 4_000_000_000
             with patch.object(w, 'run_download', return_value=0):
                 w.download_cuda()

@@ -15,6 +15,7 @@ import pysubs2
 from ai_cli import PROVIDERS, command, model_id, prepare_workdir, response_text
 from dependency_check import check
 from subtitle_paths import ROOT, MODEL, DEFAULT_FONT
+from subtitle_inputs import LANGUAGES
 from subtitle_library import load_library, validate_model
 from subtitle_timing import clock_text
 from runtime_io import acquire_lock, release_lock, atomic_json
@@ -471,9 +472,13 @@ def run(args):
 def parser():
     p = argparse.ArgumentParser(prog='SubMintAI')
     p.add_argument('video')
-    p.add_argument('--output', required=True)
+    return add_options(p, require_output=True)
+
+
+def add_options(p, require_output=False):
+    p.add_argument('--output', required=require_output, help='Destination folder (default: next to each input)')
     p.add_argument('--english', '--source-subtitles')
-    p.add_argument('--source-language', choices=['auto','en','ja','ko','fr','de','es','zh'], default='auto')
+    p.add_argument('--source-language', choices=['auto', *LANGUAGES], default='auto')
     p.add_argument('--model-dir', type=Path)
     p.add_argument('--ai-cli', choices=PROVIDERS, default=DEFAULT_AI[0],
                    help='CLI for translation and proofreading (default: codex)')

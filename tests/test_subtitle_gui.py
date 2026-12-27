@@ -26,8 +26,7 @@ class QueueTests(unittest.TestCase):
         patch.object(gui, 'MODEL', None).start()
         patch.object(gui, 'system_language', return_value='zh').start()
         self.addCleanup(patch.stopall)
-        self.window = gui.SubtitleWindow(self.state)
-        self.addCleanup(self.window.deleteLater)
+        self.window = self.create_window()
         self.window.show()
         self.app.processEvents()
         for filename in ['a/比赛.mp4', 'b/比赛.MKV', 'c.ts', 'other.txt']:
@@ -36,6 +35,13 @@ class QueueTests(unittest.TestCase):
             path.touch()
         self.window.add([self.root, self.root / 'a/比赛.mp4'])
         self.worker = patch.object(self.window.process, 'start').start()
+
+    def create_window(self):
+        window = gui.SubtitleWindow(self.state)
+        self.addCleanup(window.deleteLater)
+        # Deferred Qt deletion can outlive a test and fire a real CLI catalog query.
+        self.addCleanup(window.model_delay.stop)
+        return window
 
     def emit(self, **data):
         payload = (json.dumps(data, ensure_ascii=False) + '\n').encode()
@@ -108,8 +114,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual('sonnet', args[args.index('--ai-model') + 1])
         w.stop()
         w.finished(1, gui.QProcess.CrashExit)
-        restored = gui.SubtitleWindow(self.state)
-        self.addCleanup(restored.deleteLater)
+        restored = self.create_window()
         self.assertEqual('sonnet', restored.options()['ai_model'])
         restored.ai_cli.setCurrentIndex(restored.ai_cli.findData('codex'))
         self.assertEqual('my-model', restored.ai_model.currentText())
@@ -175,8 +180,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual('No English translation returned.', w.items()[0].text(3))
         w.stop()
         w.finished(1, gui.QProcess.CrashExit)
-        restored = gui.SubtitleWindow(self.state)
-        self.addCleanup(restored.deleteLater)
+        restored = self.create_window()
         self.assertEqual('Resume', restored.start.text())
         self.assertEqual('Source + English', restored.language.currentText())
         with patch.object(gui, 'system_language', return_value='en'):
@@ -245,8 +249,7 @@ class QueueTests(unittest.TestCase):
         w.finished(0, gui.QProcess.NormalExit)
         self.assertEqual('已跳过', w.items()[1].text(1))
         self.assertTrue(w.start.isEnabled())
-        restored = gui.SubtitleWindow(self.state)
-        self.addCleanup(restored.deleteLater)
+        restored = self.create_window()
         self.assertEqual(1, len(restored.items()))
         self.assertEqual(english, restored.items()[0].data(2, gui.ROLE))
         w.begin()
@@ -273,8 +276,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual('ja', args[args.index('--source-language') + 1])
         w.stop()
         w.finished(1, gui.QProcess.CrashExit)
-        restored = gui.SubtitleWindow(self.state)
-        self.addCleanup(restored.deleteLater)
+        restored = self.create_window()
         self.assertEqual(w.options(), restored.options())
 
     def test_folder_filters_generated_mkv(self):
@@ -310,8 +312,7 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(str(library), args[args.index('--library') + 1])
             w.stop()
             w.finished(1, gui.QProcess.CrashExit)
-            restored = gui.SubtitleWindow(self.state)
-            self.addCleanup(restored.deleteLater)
+            restored = self.create_window()
             self.assertEqual(w.options(), restored.options())
             self.assertEqual(1, restored.model.count())
             restored.model.setCurrentIndex(-1)
@@ -333,9 +334,13 @@ class QueueTests(unittest.TestCase):
         w.begin()
         self.emit(stage='识别', message='处理中', percent=20,
                   steps=[dict(name='识别', status='进行中', seconds=15, percent=20, detail='已识别 12 条')])
-        with patch.object(w.process, 'processId', return_value=4321), patch.object(gui.QProcess, 'start') as killer:
+        with patch.object(w.process, 'processId', return_value=4321), patch.object(gui.QProcess, 'start') as killer, \
+                patch.object(gui, 'terminate_tree') as terminate:
             w.stop()
-            self.assertEqual(['/PID', '4321', '/T', '/F'], killer.call_args.args[1])
+            if sys.platform == 'win32':
+                self.assertEqual(['/PID', '4321', '/T', '/F'], killer.call_args.args[1])
+            else:
+                terminate.assert_called_once_with(4321)
         self.emit(stage='完成', message='过时消息', percent=100)
         w.finished(1, gui.QProcess.CrashExit)
         self.assertEqual('已暂停', w.items()[0].text(1))
@@ -350,6 +355,26 @@ class QueueTests(unittest.TestCase):
         w.clear_queue()
         self.assertEqual([], w.items())
         self.assertTrue((self.root / 'a/比赛.mp4').is_file())
+
+    def test_posix_workers_start_in_a_new_session(self):
+        with patch('process_control.sys', platform='darwin'), patch('PySide6.QtCore.QProcess') as process:
+            worker = gui.new_worker(None)
+            worker.setUnixProcessParameters.assert_called_once_with(process.UnixProcessFlag.CreateNewSession)
+
+    def test_close_while_starting_stops_posix_group_and_saves_queue(self):
+        w = self.window
+        w.begin()
+        with patch.object(gui, 'sys', platform='linux'), patch.object(gui, 'terminate_tree') as terminate, \
+                patch.object(gui.QMessageBox, 'question', return_value=gui.QMessageBox.Yes), \
+                patch.object(w.process, 'state', return_value=gui.QProcess.Starting), \
+                patch.object(w.process, 'processId', return_value=4321):
+            self.assertFalse(w.close())
+            terminate.assert_not_called()
+            w.process.started.emit()
+            terminate.assert_called_once_with(4321)
+            w.finished(1, gui.QProcess.CrashExit)
+        self.assertTrue(w.isHidden())
+        self.assertEqual(3, len(gui.preferences(self.state)['pending']))
 
     def test_parallel_progress(self):
         w = self.window
@@ -400,8 +425,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual('mkv', args[args.index('--delivery') + 1])
         w.stop()
         w.finished(1, gui.QProcess.CrashExit)
-        restored = gui.SubtitleWindow(self.state)
-        self.addCleanup(restored.deleteLater)
+        restored = self.create_window()
         self.assertEqual(('srt', 'mkv'), (restored.format.currentData(), restored.delivery.currentData()))
 
 
