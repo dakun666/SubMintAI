@@ -223,15 +223,36 @@ def _readable(cues, duration):
         yield previous
 
 
+def _read_part(path, key=None):
+    try:
+        stored = json.loads(path.read_text("utf8"))
+        if key is not None and stored["key"] != key:
+            return None, None
+        if hashlib.sha256(stored["data"].encode()).hexdigest() == stored["sha256"]:
+            language, rows = json.loads(stored["data"])
+            if isinstance(language, str) and language and isinstance(rows, list):
+                return language, rows
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None, None
+
+
+def cached_language(job):
+    language, _ = _read_part(job / "part-0.json")
+    return language
+
+
 def transcribe(video: Path, job: Path, progress, audio_progress=None, source_language="auto",
                model_dir=None, hotwords=None):
+    model_dir = model_dir or MODEL
+    if model_dir is None:
+        raise ValueError("请先下载或导入识别模型，或指定原文字幕")
     if CUDA_DIR and CUDA_DIR.is_dir():
         os.environ["PATH"] = str(CUDA_DIR) + os.pathsep + os.environ["PATH"]
     import ctranslate2
     from faster_whisper import WhisperModel, __version__
 
     job.mkdir(parents=True, exist_ok=True)
-    model_dir = model_dir or MODEL
     hotwords = (hotwords or "").strip() or None
     version = [3, __version__, str(model_dir.resolve()), source_language, hotwords]
     for name in ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt", "vocabulary.json", "preprocessor_config.json"):
@@ -242,7 +263,7 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
     language = None if source_language == "auto" else source_language
     model = None
     try:
-        gpu = bool(ctranslate2.get_cuda_device_count())
+        gpu = os.getenv('SUBMINT_CPU_ONLY') != '1' and bool(ctranslate2.get_cuda_device_count())
     except RuntimeError:
         gpu = False
     last = 0
@@ -250,17 +271,12 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
         progress(offset / RATE, total)
         path = job / f'part-{offset}.json'
         key = version + [language, hashlib.sha256(audio).hexdigest()]
-        rows = None
-        if path.exists():
-            try:
-                stored = json.loads(path.read_text("utf8"))
-                if stored['key'] == key and hashlib.sha256(stored['data'].encode()).hexdigest() == stored['sha256']:
-                    detected, cached_rows = json.loads(stored['data'])
-                    if isinstance(detected, str) and detected and (not language or detected == language):
-                        language, rows = detected, cached_rows
-            except (ValueError, KeyError, TypeError, AttributeError):
-                pass
-        if rows is None:
+        detected, rows = _read_part(path, key)
+        if language and detected != language:
+            rows = None
+        if rows is not None:
+            language = detected
+        else:
             # CUDA DLLs can fail on the first decode, after model construction succeeds.
             while True:
                 try:
@@ -294,7 +310,7 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
             if start < last or end <= start:
                 raise ValueError("识别时间戳无效")
             last = end
-            yield dict(start=start, end=end, text=cue["text"])
+            yield dict(start=start, end=end, text=cue["text"], language=language)
         progress((offset + len(audio)) / RATE, total)
     if not last:
         raise ValueError("没有识别到语音")

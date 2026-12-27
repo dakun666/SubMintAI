@@ -7,10 +7,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from fast_asr import RATE, _audio, _cues, _tokens, _readable, _recover_gaps, _short_gap, transcribe
+from fast_asr import cached_language, RATE, _audio, _cues, _tokens, _readable, _recover_gaps, _short_gap, transcribe
 
 
 class SubtitleCues(unittest.TestCase):
+    def test_missing_model(self):
+        with patch("fast_asr.MODEL", None), self.assertRaisesRegex(ValueError, "请先下载或导入识别模型，或指定原文字幕"):
+            list(transcribe(None, Path("."), Mock()))
+
     def test_custom_model_and_hotword_cache(self):
         audio = [(0, np.zeros(RATE), 1)]
         model = Mock()
@@ -26,6 +30,8 @@ class SubtitleCues(unittest.TestCase):
             def run(hints):
                 return list(transcribe(None, job, Mock(), model_dir=job, hotwords=hints))
             rows = run("Silverstone")
+            self.assertEqual(rows[0]["language"], "en")
+            self.assertEqual(cached_language(job), "en")
             self.assertEqual([r["text"] for r in rows], ["Radio!"])
             self.assertEqual(run("Silverstone"), rows)
             load.assert_called_once_with(str(job), device="cpu", compute_type="int8", local_files_only=True)

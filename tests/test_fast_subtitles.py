@@ -50,11 +50,11 @@ class FastSubtitles(unittest.TestCase):
         with patch.object(f.subprocess, 'run') as run, patch.object(f.shutil,'which',return_value='codex.exe'):
             run.return_value.returncode = 0
             run.return_value.stdout = '1|这圈进站。\n2|前翼受损。'
-            ass = self.execute()
+            ass = self.execute('--language','zh')
             srt = self.execute('--language','bilingual','--format','srt')
             self.assertEqual(run.call_count,1)
             self.assertEqual(pysubs2.load(ass['output'])[0].plaintext,'这圈进站。')
-            self.assertEqual(pysubs2.load(srt['output'])[1].plaintext,'前翼受损。\nFront wing damage.')
+            self.assertEqual(pysubs2.load(srt['output'])[1].plaintext,'Front wing damage.\n前翼受损。')
             self.assertEqual(srt['steps'][1]['status'],'已复用')
 
     def make_model(self):
@@ -62,7 +62,15 @@ class FastSubtitles(unittest.TestCase):
         for name in ('config.json', 'tokenizer.json'):
             (self.folder/name).write_text('{}', encoding='utf8')
 
-    def test_default_model_must_have_local_tokenizer_only_for_asr(self):
+    def test_missing_model_only_blocks_asr(self):
+        with patch.object(f, 'MODEL', None), patch.object(f, 'transcribe', side_effect=AssertionError):
+            self.execute('--language', 'en')
+            self.video = self.folder/'missing-source.mp4'
+            self.video.touch()
+            with self.assertRaisesRegex(ValueError, '下载或导入识别模型'):
+                self.execute('--language', 'en')
+
+    def test_configured_model_must_have_local_tokenizer_only_for_asr(self):
         with patch.object(f, 'MODEL', self.folder), patch.object(f, 'transcribe', side_effect=AssertionError):
             self.make_model()
             (self.folder/'tokenizer.json').unlink()
@@ -79,13 +87,13 @@ class FastSubtitles(unittest.TestCase):
                 progress(n,201)
                 yield dict(start=n, end=n+1, text=f'Lap {n}')
             progress(201,201)
-        def translate(job, first, texts, before, after, scene):
+        def translate(job, first, texts, before, after, scene, target):
             return [s.replace('Lap','圈') for s in texts],False
         with patch.object(f,'transcribe',stream), patch.object(f,'translate',translate), patch.object(f,'MODEL',self.folder):
             self.make_model()
             self.video = self.folder/'second.mp4'
             self.video.touch()
-            event = self.execute()
+            event = self.execute('--language','zh')
             self.assertEqual([s.plaintext for s in pysubs2.load(event['output'])],[f'圈 {i}' for i in range(201)])
             self.assertTrue(all(s['percent']==100 for s in event['steps']))
             with patch.object(f,'transcribe',side_effect=AssertionError):
@@ -98,7 +106,7 @@ class FastSubtitles(unittest.TestCase):
             for text in ('这圈进站。','本圈进站。'):
                 data['phrases']['Box this lap.'] = text
                 lib.write_text(json.dumps(data), 'utf8')
-                event = self.execute('--library', str(lib))
+                event = self.execute('--library', str(lib),'--language','zh')
                 self.assertEqual(pysubs2.load(event['output'])[0].plaintext, text)
                 self.assertIn('整句命中 2 条', event['steps'][1]['detail'])
 
@@ -111,15 +119,74 @@ class FastSubtitles(unittest.TestCase):
         self.assertNotIn('F1', f.PROMPT)
 
     def test_suspect_translation_is_rechecked(self):
-        rows = [dict(en='Signal [bleep] lost.',text='信号。')]
+        rows = [dict(source='Signal [bleep] lost.',zh='信号。')]
         with patch.object(f, 'request_lines', return_value=(['信号中断。'],False)), redirect_stdout(io.StringIO()):
-            f.proofread(rows,self.folder,dict(terms={},phrases={}),f.Timeline(['自动校对']))
-        self.assertEqual(rows[0]['text'],'信号中断。')
+            f.proofread(rows,self.folder,dict(terms={},phrases={}),f.Timeline(['自动校对']), 'zh')
+        self.assertEqual(rows[0]['zh'],'信号中断。')
+
+    def test_same_language_and_default_skip_translation(self):
+        with patch.object(f, 'request_lines', side_effect=AssertionError):
+            for opts in [(), ('--language','bilingual-en'), ('--language','bilingual-en','--source-language','en')]:
+                event = self.execute(*opts)
+                self.assertEqual(pysubs2.load(event['output'])[0].plaintext, 'Box this lap.')
+                self.assertEqual([step['name'] for step in event['steps']], ['读取原文','导出校验'])
+            self.source.write_text('1\n00:00:00,100 --> 00:00:01,500\n进站。\n','utf8')
+            opts = ('--source-subtitles',str(self.source),'--source-language','zh')
+            event = self.execute(*opts,'--language','bilingual')
+            self.assertEqual(pysubs2.load(event['output'])[0].plaintext, '进站。')
+            self.assertIn('仅导出原文',event['message'])
+        with patch.object(f, 'request_lines', return_value=(['Pit now.'],False)) as remote:
+            event = self.execute(*opts,'--language','bilingual-en')
+            self.assertEqual(remote.call_count, 1)
+            self.assertEqual(remote.call_args.args[-1], 'en')
+            self.assertEqual(pysubs2.load(event['output'])[0].plaintext, '进站。\nPit now.')
+
+    def test_detected_language_skips_translation_on_first_run_and_resume(self):
+        self.make_model()
+        self.video = self.folder/'second.mp4'
+        self.video.touch()
+        def stream(video, job, progress, audio_progress, **kwargs):
+            audio_progress(1,1,False)
+            data = json.dumps(['en', []])
+            f.atomic_json(job/'part-0.json', dict(data=data, sha256=f.digest(data.encode())))
+            yield dict(start=0,end=1,text='Hello.',language='en')
+        with patch.object(f,'transcribe',stream), patch.object(f,'MODEL',self.folder), patch.object(f,'translate',side_effect=AssertionError):
+            opts = ('--language','bilingual-en')
+            first = self.execute(*opts)
+            self.assertEqual([step['name'] for step in first['steps']], ['提取音频','语音识别','导出校验'])
+            self.assertEqual(self.execute(*opts)['stage'], '已跳过')
+            resumed = self.execute(*opts,'--format','srt')
+            self.assertEqual(resumed['steps'][0]['status'],'已复用')
+            self.assertEqual(pysubs2.load(resumed['output'])[0].plaintext,'Hello.')
+
+    def test_bilingual_targets_have_separate_translation_caches(self):
+        self.source.write_text('1\n00:00:00,100 --> 00:00:01,500\nこんにちは。\n','utf8')
+        opts = ('--source-language','ja','--source-subtitles',str(self.source))
+        lib = self.folder/'library.json'
+        lib.write_text(json.dumps(dict(name='示例', phrases={'こんにちは。':'你好。'})), 'utf8')
+        def reply(*args, **kwargs):
+            output = 'Hello and welcome.' if kwargs['input'].startswith(f.EN_PROMPT) else '大家好。'
+            return f.subprocess.CompletedProcess([], 0, stdout='1|' + output)
+        with patch.object(f.subprocess,'run',side_effect=reply) as run, patch.object(f.shutil,'which',return_value='codex.exe'):
+            zh = self.execute(*opts,'--language','bilingual','--format','srt')
+            self.assertTrue(zh['output'].endswith('.zh-ja.srt'))
+            self.assertEqual(pysubs2.load(zh['output'])[0].plaintext,'こんにちは。\n大家好。')
+            en = self.execute(*opts,'--language','bilingual-en','--library',str(lib))
+            self.assertTrue(en['output'].endswith('.en-ja.ass'))
+            self.assertEqual(pysubs2.load(en['output'])[0].plaintext,'こんにちは。\nHello and welcome.')
+            reused = self.execute(*opts,'--language','bilingual-en','--format','srt')
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(reused['steps'][1]['status'], '已复用')
+            with self.assertRaisesRegex(ValueError, '第二行字号'):
+                self.execute(*opts,'--language','bilingual-en','--en-font-size','50')
 
     def test_reject_missing_duplicate_and_empty(self):
         for raw in ('1|这圈', '1|一\n1|二', '1|\n2|二', '2|一\n1|二'):
-            with self.assertRaises(ValueError):
-                f.parse(raw,range(1,3))
+            for target in ('zh','en'):
+                with self.assertRaises(ValueError):
+                    f.parse(raw,range(1,3),target)
+        with self.assertRaisesRegex(ValueError, '没有英文译文'):
+            f.parse('1|这圈进站。',[1],'en')
 
 
 if __name__ == '__main__':

@@ -5,11 +5,11 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, QUrl
+from PySide6.QtCore import QLocale, QProcess, QProcessEnvironment, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFontComboBox, QGridLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
+    QHeaderView, QMenu, QProgressDialog, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
     QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -17,6 +17,9 @@ from subtitle_timing import clock_text
 from runtime_io import atomic_json
 from subtitle_library import load_library, validate_model
 from subtitle_paths import MODEL
+from subtitle_messages import LABELS, english_message
+from dependency_ui import Dependencies
+from download_model import MODELS, download_folder
 
 APP = Path(__file__).resolve().parent
 STATE = APP.parent / 'control/subtitle-queue.json'
@@ -26,8 +29,18 @@ if not PYTHON.is_file():
 FORMATS = ('.mp4', '.mkv', '.mov', '.avi', '.webm', '.m4v', '.ts', '.m2ts')
 LANGUAGES = {'en': '英语', 'ja': '日语', 'ko': '韩语', 'fr': '法语', 'de': '德语', 'es': '西班牙语', 'zh': '中文'}
 EXPORTS = tuple(f'.{prefix}{lang}.{ext}.mkv' for lang in (*LANGUAGES, 'orig')
-                for prefix in ('', 'zh-') for ext in ('ass', 'srt'))
+                for prefix in ('', 'zh-', 'en-') for ext in ('ass', 'srt'))
 ROLE = Qt.ItemDataRole.UserRole
+RAW = ROLE + 1
+DUAL = {'bilingual': 'zh', 'bilingual-en': 'en'}
+
+
+def system_language():
+    locale = QLocale.system()
+    languages = locale.uiLanguages()
+    primary = QLocale(languages[0]) if languages else locale
+    return 'zh' if primary.language() == QLocale.Chinese else 'en'
+
 
 
 def preferences(path):
@@ -78,6 +91,9 @@ class SubtitleWindow(QWidget):
         super().__init__()
         self.state = state
         prefs = preferences(state)
+        self.ui_language = choice({'auto': '跟随系统', 'zh': '简体中文', 'en': 'English'}, prefs.get('ui_language'))
+        self.english_ui = False
+        self.restored = False
         self.current = None
         self.stopping = False
         self.closing = False
@@ -119,13 +135,15 @@ class SubtitleWindow(QWidget):
         title.setFont(QFont('Microsoft YaHei', 16, QFont.Bold))
         self.mode_hint = QLabel()
         self.mode_hint.setObjectName('hint')
-        row(layout, title, self.mode_hint, None)
+        self.dependencies = Dependencies(self, PYTHON)
+        row(layout, title, self.mode_hint, None, self.dependencies, QLabel('界面语言'), self.ui_language)
         self.controls = QWidget()
         options = QVBoxLayout(self.controls)
         options.setContentsMargins(0, 0, 0, 0)
         self.source_language = choice({'auto': '自动识别', **LANGUAGES}, prefs.get('source_language'))
-        self.model = choice({'': '默认模型'}, '')
-        self.model.setItemData(0, str(MODEL), Qt.ToolTipRole)
+        self.model = QComboBox()
+        if MODEL:
+            self.add_resource(self.model, MODEL, restoring=True)
         self.scene = choice({'general': '通用', 'f1': '内置 F1'}, prefs.get('scene'))
         for combo, history, selected in [(self.model, 'models', 'model_dir'), (self.scene, 'libraries', 'library')]:
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -135,17 +153,19 @@ class SubtitleWindow(QWidget):
                 for name in paths:
                     if isinstance(name, str) and Path(name).is_absolute():
                         self.add_resource(combo, Path(name), restoring=True)
-            if prefs.get(selected):
+            if combo is self.model:
+                combo.setCurrentIndex(combo.findData(prefs.get(selected) or (str(MODEL) if MODEL else '')))
+            elif prefs.get(selected):
                 combo.setCurrentIndex(max(0, combo.findData(prefs[selected])))
             combo.currentIndexChanged.connect(lambda index, box=combo: box.setToolTip(box.itemData(index, Qt.ToolTipRole) or ''))
             combo.setToolTip(combo.currentData(Qt.ToolTipRole) or '')
-        self.language = choice({'zh': '简体中文', 'bilingual': '中文 + 原文', 'en': '仅原文'}, prefs.get('language'))
+        self.language = choice({'en': '仅原文', 'bilingual': '原文 + 中文',
+                                'bilingual-en': '原文 + 英文'}, prefs.get('language'))
         self.format = choice({'ass': 'ASS', 'srt': 'SRT'}, prefs.get('format'))
         self.delivery = choice({'standalone': '外挂字幕文件', 'mkv': '内挂至新 MKV'}, prefs.get('delivery'))
         self.toggle = QPushButton('字幕样式')
         self.toggle.setCheckable(True)
         self.output = QLineEdit()
-        self.output.setPlaceholderText('跟随每个视频保存，留空恢复默认')
         self.output.setClearButtonEnabled(True)
         if isinstance(prefs.get('directory'), str):
             self.output.setText(prefs['directory'])
@@ -155,7 +175,12 @@ class SubtitleWindow(QWidget):
         import_model.setToolTip('选择本机 CTranslate2 Whisper 模型文件夹，只保存路径，不复制文件。')
         import_library = button('导入领域库…', self.choose_library)
         import_library.setToolTip('选择本机领域库 JSON，只保存路径，不复制文件。')
-        row(options, QLabel('识别模型'), self.model, import_model, QLabel('领域库'), self.scene, import_library, None)
+        download = QPushButton('下载模型')
+        menu = QMenu(download)
+        for name in MODELS:
+            menu.addAction(name, lambda checked=False, size=name: self.download_model(size))
+        download.setMenu(menu)
+        row(options, QLabel('识别模型'), self.model, download, import_model, QLabel('领域库'), self.scene, import_library, None)
         row(options, QLabel('保存到'), self.output, button('选择目录…', self.choose_output))
 
         self.panel = QWidget()
@@ -165,7 +190,7 @@ class SubtitleWindow(QWidget):
         grid.setContentsMargins(0, 0, 0, 0)
         self.fields = {}
         self.secondary = []
-        for i, (name, label, size) in enumerate([('font', '主字体', 48), ('en_font', '双语原文字体', 32)]):
+        for i, (name, label, size) in enumerate([('font', '主字体', 48), ('en_font', '第二行字体', 32)]):
             font = QFontComboBox()
             family = prefs.get(name)
             font.setCurrentFont(QFont(family if isinstance(family, str) else 'Microsoft YaHei'))
@@ -197,7 +222,6 @@ class SubtitleWindow(QWidget):
         self.toggle.toggled.connect(self.show_format)
         self.format.currentIndexChanged.connect(self.show_format)
         self.delivery.currentIndexChanged.connect(self.show_format)
-        self.show_format()
         self.language.currentIndexChanged.connect(self.show_secondary)
         self.show_secondary()
         add = button('添加视频…', self.choose_files)
@@ -209,16 +233,15 @@ class SubtitleWindow(QWidget):
         self.note = QLabel()
         self.note.setObjectName('hint')
         self.source_language.currentIndexChanged.connect(self.show_matching)
-        self.show_matching()
         options.addWidget(self.note)
         layout.addWidget(self.controls)
 
         self.queue = QTreeWidget()
-        self.queue.setHeaderLabels(['视频 / 处理步骤', '状态', '本次耗时', '详情 / 结果', '进度'])
+        self.queue.setColumnCount(5)
         self.queue.header().moveSection(4, 3)
         self.queue.header().setStretchLastSection(False)
         self.queue.header().setSectionResizeMode(3, QHeaderView.Stretch)
-        self.queue.setColumnWidth(4, 74)
+        self.queue.setColumnWidth(4, 88)
         self.queue.setAlternatingRowColors(True)
         self.queue.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.queue.setColumnWidth(0, 300)
@@ -258,6 +281,20 @@ class SubtitleWindow(QWidget):
         self.process.readyReadStandardOutput.connect(self.read)
         self.process.finished.connect(self.finished)
         self.process.errorOccurred.connect(self.error)
+        self.labels = []
+        for widget in self.findChildren(QLabel) + self.findChildren(QPushButton):
+            if widget.text() in LABELS:
+                self.labels.append((widget.setText, widget.text()))
+            if widget.toolTip() in LABELS:
+                self.labels.append((widget.setToolTip, widget.toolTip()))
+        for box in (self.ui_language, self.source_language, self.scene, self.language,
+                    self.delivery, self.fields['position']):
+            count = {self.scene: 2, self.ui_language: 1}.get(box, box.count())
+            for i in range(count):
+                self.labels.append((lambda text, b=box, n=i: b.setItemText(n, text), box.itemText(i)))
+        self.ui_language.currentIndexChanged.connect(lambda: self.change_language())
+        self.change_language(save=False)
+        self.delivery.currentIndexChanged.connect(self.refresh)
         pending = prefs.get('pending', [])
         if isinstance(pending, list):
             for task in pending:
@@ -268,29 +305,68 @@ class SubtitleWindow(QWidget):
                     if english is None or (isinstance(english, str) and Path(english).is_absolute()
                                            and Path(english).suffix.lower() in ('.srt', '.ass')):
                         self.append(Path(path), english)
+        self.restored = bool(self.items())
         self.refresh()
-        if self.items():
-            self.detail.setText('已恢复上次未完成的队列。点击「继续生成」复用有效缓存。')
-            self.start.setText('继续生成')
+        if self.restored:
+            self.detail.setText(self.t('已恢复上次未完成的队列。点击「继续生成」复用有效缓存。', 'Queue restored. Click Resume to reuse cached results.'))
+
+    def t(self, zh, en):
+        return en if self.english_ui else zh
+
+    def message(self, text):
+        return english_message(text) if self.english_ui else text
+
+    def change_language(self, save=True):
+        lang = self.ui_language.currentData()
+        self.english_ui = (system_language() if lang == 'auto' else lang) == 'en'
+        for setter, text in self.labels:
+            setter(self.t(text, LABELS[text]))
+        for combo in (self.model, self.scene):
+            for index in range(combo.count()):
+                unavailable = combo.itemData(index, RAW)
+                if unavailable:
+                    combo.setItemText(index, self.t('不可用 · ', 'Unavailable · ') + unavailable)
+        self.model.setPlaceholderText(self.t('未选择模型', 'No model selected'))
+        self.output.setPlaceholderText(self.t('跟随每个视频保存，留空恢复默认', 'Leave blank to save next to each video'))
+        self.queue.setHeaderLabels(self.t(['视频 / 处理步骤', '状态', '本次耗时', '详情 / 结果', '进度'],
+                                          ['Video / Step', 'Status', 'Elapsed', 'Details / Output', 'Progress']))
+        self.dependencies.render()
+        self.show_matching()
+        self.show_format()
+        for item in self.items():
+            self.render_task(item)
+            for i in range(item.childCount()):
+                self.render_step(item.child(i))
+        self.refresh()
+        if save:
+            if self.items():
+                self.show_detail(self.queue.currentItem() or self.queue.topLevelItem(0))
+            self.save()
 
     def items(self):
         return [self.queue.topLevelItem(i) for i in range(self.queue.topLevelItemCount())]
 
     def show_matching(self):
         code = self.source_language.currentData()
+        for mode, target in DUAL.items():
+            item = self.language.model().item(self.language.findData(mode))
+            item.setEnabled(code != target)
+        if DUAL.get(self.language.currentData()) == code:
+            self.language.setCurrentIndex(self.language.findData('en'))
         tags = {'auto': '.en、.eng、.orig', 'en': '.en、.eng', 'zh': '.orig'}.get(code, '.' + code)
-        self.note.setText(f'自动匹配同名的 {tags} 原文字幕（SRT / ASS），未找到时将识别语音。')
+        self.note.setText(self.t(f'自动匹配同名的 {tags} 原文字幕（SRT / ASS），未找到时将识别语音。',
+                                 f'Match {tags.replace("、", ", ")} subtitles (SRT / ASS) by filename, otherwise transcribe audio.'))
 
     def show_secondary(self):
         for widget in self.secondary:
-            widget.setVisible(self.language.currentData() == 'bilingual')
+            widget.setVisible(self.language.currentData() in DUAL)
 
     def show_format(self):
         styled = self.format.currentData() == 'ass'
         self.toggle.setVisible(styled)
         self.panel.setVisible(styled and self.toggle.isChecked())
-        self.mode_hint.setText('仅保留原画、全部原音轨和新字幕，不重新编码，不带原字幕轨' if self.delivery.currentData() == 'mkv'
-                               else '单独保存字幕，原视频保持不变')
+        self.mode_hint.setText(self.t('仅保留原画、全部原音轨和新字幕，不重新编码，不带原字幕轨', 'Copy video and all audio without re-encoding. Replace subtitles.') if self.delivery.currentData() == 'mkv'
+                               else self.t('单独保存字幕，原视频保持不变', 'Save subtitles separately. Keep the original video unchanged.'))
 
     def options(self):
         scene = self.scene.currentData()
@@ -314,13 +390,15 @@ class SubtitleWindow(QWidget):
         try:
             pending = [dict(video=item.data(0, ROLE), english=item.data(2, ROLE))
                        for item in self.items() if not item.data(1, ROLE)]
-            atomic_json(self.state, dict(self.options(), directory=self.output.text().strip(), pending=pending,
-                        models=[self.model.itemData(i) for i in range(1, self.model.count())],
+            atomic_json(self.state, dict(self.options(), ui_language=self.ui_language.currentData(),
+                        directory=self.output.text().strip(), pending=pending,
+                        models=[self.model.itemData(i) for i in range(self.model.count())],
                         libraries=[self.scene.itemData(i) for i in range(2, self.scene.count())]))
         except OSError as exc:
-            self.detail.setText(f'无法保存队列，请检查目录权限或剩余空间。{exc}')
+            self.detail.setText(self.t(f'无法保存队列，请检查目录权限或剩余空间。{exc}', f'Cannot save queue. Check permissions and disk space. {exc}'))
 
     def add_resource(self, combo, path, restoring=False):
+        missing = False
         try:
             if combo is self.model:
                 path = validate_model(path)
@@ -329,9 +407,10 @@ class SubtitleWindow(QWidget):
                 label = load_library(path)['name']
         except (ValueError, OSError) as exc:
             if not restoring:
-                QMessageBox.warning(self, '导入失败', str(exc))
+                QMessageBox.warning(self, self.t('导入失败', 'Import failed'), self.message(str(exc)))
                 return
-            label = f'不可用 · {path.name}'
+            missing = True
+            label = self.t('不可用 · ', 'Unavailable · ') + path.name
         index = combo.findData(str(path))
         if index < 0:
             index = combo.count()
@@ -339,46 +418,68 @@ class SubtitleWindow(QWidget):
         else:
             combo.setItemText(index, label)
         combo.setItemData(index, str(path), Qt.ToolTipRole)
+        combo.setItemData(index, path.name if missing else None, RAW)
         if not restoring:
             combo.setCurrentIndex(index)
-            self.detail.setText(f'已选用 {label}，仅记录路径，不复制文件。{path}')
+            self.detail.setText(self.t(f'已选用 {label} · {path}', f'Selected {label} · {path}'))
             self.save()
 
+    def download_model(self, name):
+        dialog = QProgressDialog(self.t(f'正在从 Hugging Face 下载 {name}…', f'Downloading {name} from Hugging Face…'),
+                                 self.t('取消', 'Cancel'), 0, 0, self)
+        worker = QProcess(dialog)
+        worker.setProcessEnvironment(self.process.processEnvironment())
+        worker.finished.connect(lambda code, status: dialog.done(1 if code == 0 and status == QProcess.NormalExit else 2))
+        worker.errorOccurred.connect(lambda _: dialog.done(2))
+        worker.start(str(PYTHON), [str(APP / 'download_model.py'), name])
+        success = dialog.exec()
+        if worker.state() != QProcess.NotRunning:
+            worker.kill()
+            worker.waitForFinished()
+        if success == 1:
+            self.add_resource(self.model, download_folder(name))
+        elif success == 2:
+            QMessageBox.warning(self, self.t('下载失败', 'Download failed'),
+                                self.t('请检查网络和磁盘空间，或导入本地模型。', 'Check your connection and disk space, or import a local model.'))
+        dialog.deleteLater()
+
     def choose_model(self):
-        folder = QFileDialog.getExistingDirectory(self, '选择本机 CTranslate2 Whisper 模型文件夹')
+        folder = QFileDialog.getExistingDirectory(self, self.t('选择本机 CTranslate2 Whisper 模型文件夹', 'Choose a local CTranslate2 Whisper model folder'))
         if folder:
             self.add_resource(self.model, Path(folder))
 
     def choose_library(self):
-        name, _ = QFileDialog.getOpenFileName(self, '选择领域库', '', '领域库 (*.json)')
+        name, _ = QFileDialog.getOpenFileName(self, self.t('选择领域库', 'Choose glossary'), '', self.t('领域库 (*.json)', 'Glossary (*.json)'))
         if name:
             self.add_resource(self.scene, Path(name))
 
     def choose_output(self):
-        folder = QFileDialog.getExistingDirectory(self, '选择字幕目录', self.output.text())
+        folder = QFileDialog.getExistingDirectory(self, self.t('选择字幕目录', 'Choose output folder'), self.output.text())
         if folder:
             self.output.setText(folder)
 
     def choose_files(self):
-        names, _ = QFileDialog.getOpenFileNames(self, '选择视频', '', '视频 (' + ' '.join('*' + ext for ext in FORMATS) + ')')
+        names, _ = QFileDialog.getOpenFileNames(self, self.t('选择视频', 'Choose videos'), '', self.t('视频 (', 'Videos (') + ' '.join('*' + ext for ext in FORMATS) + ')')
         if names:
             self.add(names)
 
     def choose_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, '添加文件夹及所有子文件夹中的视频')
+        folder = QFileDialog.getExistingDirectory(self, self.t('添加文件夹及所有子文件夹中的视频', 'Add videos from folder and subfolders'))
         if folder:
             self.add([folder])
 
     def choose_english(self):
         selected = self.queue.selectedItems()
         if len(selected) != 1 or selected[0].data(1, ROLE):
-            self.detail.setText('请先选中一个尚未完成的视频。移除后重新添加可恢复自动匹配。')
+            self.detail.setText(self.t('请先选中一个尚未完成的视频。移除后重新添加可恢复自动匹配。', 'Select one unfinished video. Remove and re-add it to restore automatic matching.'))
             return
         item = selected[0]
-        name, _ = QFileDialog.getOpenFileName(self, '选择原文字幕', str(Path(item.data(0, ROLE)).parent), '原文字幕 (*.srt *.ass)')
+        name, _ = QFileDialog.getOpenFileName(self, self.t('选择原文字幕', 'Choose source subtitles'), str(Path(item.data(0, ROLE)).parent), self.t('原文字幕 (*.srt *.ass)', 'Source subtitles (*.srt *.ass)'))
         if name:
             item.setData(2, ROLE, name)
-            item.setText(3, '原文字幕 · ' + name)
+            item.setData(1, RAW, '待处理')
+            item.setData(3, RAW, '')
+            self.render_task(item)
             self.show_detail(item)
             self.save()
 
@@ -392,9 +493,10 @@ class SubtitleWindow(QWidget):
             event.acceptProposedAction()
 
     def append(self, path, english=None):
-        item = QTreeWidgetItem([f'{path.name}  ·  {path.parent.name}', '待处理', '—', '原文字幕 · ' + english if english else ''])
+        item = QTreeWidgetItem([f'{path.name}  ·  {path.parent.name}', '', '—', ''])
         item.setData(0, ROLE, str(path))
         item.setData(2, ROLE, english)
+        self.render_task(item)
         item.setToolTip(0, str(path))
         self.queue.addTopLevelItem(item)
 
@@ -407,11 +509,11 @@ class SubtitleWindow(QWidget):
                     self.append(path)
                     known.add(path)
         except OSError as exc:
-            QMessageBox.warning(self, '读取视频失败', str(exc))
+            QMessageBox.warning(self, self.t('读取视频失败', 'Could not read video'), self.message(str(exc)))
         self.refresh()
         self.save()
         count = len(known) - before
-        self.detail.setText(f'已添加 {count} 个视频。逐个生成字幕，自动跳过已有成品。' if count else '没有新增视频，请检查格式或是否重复添加。')
+        self.detail.setText(self.t(f'已添加 {count} 个视频。逐个生成字幕，自动跳过已有成品。', f'Added {count} video(s). Verified outputs will be skipped.') if count else self.t('没有新增视频，请检查格式或是否重复添加。', 'No new videos. Check file formats and duplicates.'))
 
     def move_item(self, delta):
         index = self.queue.indexOfTopLevelItem(self.selected_task())
@@ -445,7 +547,7 @@ class SubtitleWindow(QWidget):
         if item:
             folder = Path(item.data(3, ROLE)).parent if item.data(3, ROLE) else self.destination(item)
             if not folder.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
-                self.detail.setText(f'暂时无法打开目录，请确认该目录已创建。{folder}')
+                self.detail.setText(self.t(f'暂时无法打开目录，请确认该目录已创建。{folder}', f'Cannot open folder. Check that it exists. {folder}'))
 
     def show_detail(self, item):
         if item:
@@ -454,36 +556,46 @@ class SubtitleWindow(QWidget):
     def refresh(self):
         items = self.items()
         done = sum(bool(item.data(1, ROLE)) for item in items)
-        failed = sum(item.text(1) == '失败' for item in items)
-        self.summary.setText(f'已完成 {done} / {len(items)}    失败 {failed}')
+        failed = sum(item.data(1, RAW) == '失败' for item in items)
+        self.summary.setText(self.t(f'已完成 {done} / {len(items)}    失败 {failed}', f'Completed {done} / {len(items)}    Failed {failed}'))
         self.controls.setEnabled(not self.current)
         self.pause.setEnabled(bool(self.current) and not self.stopping)
         self.open.setEnabled(bool(items))
         self.empty.setVisible(not items)
-        self.start.setEnabled(not self.current and done < len(items))
-        self.start.setText('继续生成' if failed or self.stopping else '开始生成')
+        blocked = self.dependencies.media_missing() and self.delivery.currentData() == 'mkv'
+        checking = self.dependencies.worker.state() != QProcess.NotRunning
+        self.start.setEnabled(not self.current and done < len(items) and not blocked and not checking)
+        self.start.setToolTip(self.t('请先安装 FFmpeg 和 ffprobe，或改用外挂字幕',
+                                     'Install FFmpeg and ffprobe or choose sidecar output.') if blocked else '')
+        resume = failed or self.stopping or self.restored
+        self.start.setText(self.t('继续生成', 'Resume') if resume else self.t('开始生成', 'Start'))
         if not items:
-            self.detail.setText('按列表顺序处理，自动跳过已校验的成品。暂停后可继续。')
+            self.restored = False
+            self.detail.setText(self.t('按列表顺序处理，自动跳过已校验的成品。暂停后可继续。', 'Videos run in order. Verified outputs are skipped. Pause and resume at any time.'))
             self.bar.setRange(0, 100)
             self.bar.setValue(0)
 
     def begin(self):
-        if self.current:
+        if self.current or self.dependencies.worker.state() != QProcess.NotRunning:
+            return
+        if self.dependencies.media_missing() and self.delivery.currentData() == 'mkv':
+            self.dependencies.details()
             return
         opts = self.options()
         try:
             if 'library' in opts:
                 load_library(Path(opts['library']))
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, '请重新选择模型或领域库', str(exc))
+            QMessageBox.warning(self, self.t('请重新选择模型或领域库', 'Choose another model or glossary'), self.message(str(exc)))
             return
-        if opts['format'] == 'ass' and opts['language'] == 'bilingual' and opts['en_font_size'] >= opts['font_size']:
-            QMessageBox.warning(self, '字号设置', '请在字幕样式中将原文字号调至小于中文字号。')
+        if opts['format'] == 'ass' and opts['language'] in DUAL and opts['en_font_size'] >= opts['font_size']:
+            QMessageBox.warning(self, self.t('字号设置', 'Font size'), self.t('请在字幕样式中将第二行字号调至小于主字幕字号。', 'Choose a smaller font size for the second line.'))
             return
         if self.output.text().strip() and not Path(self.output.text().strip()).is_absolute():
-            QMessageBox.warning(self, '保存位置', '请选择完整目录，或留空保存到各视频旁。')
+            QMessageBox.warning(self, self.t('保存位置', 'Output folder'), self.t('请选择完整目录，或留空保存到各视频旁。', 'Choose an absolute path or leave blank to save next to each video.'))
             return
         self.stopping = False
+        self.restored = False
         self.pending = [item for item in self.items() if not item.data(1, ROLE)]
         self.args = []
         for name, value in opts.items():
@@ -496,6 +608,7 @@ class SubtitleWindow(QWidget):
             self.refresh()
             return
         self.current = item = self.pending.pop(0)
+        item.setData(3, ROLE, None)
         item.takeChildren()
         item.setText(4, '—')
         self.queue.setCurrentItem(item)
@@ -516,36 +629,52 @@ class SubtitleWindow(QWidget):
             self.current.setText(2, clock_text(time.monotonic() - self.started))
 
     def report(self, stage, message):
-        self.current.setText(1, '并行处理中' if ' + ' in stage else stage)
-        self.current.setToolTip(1, stage)
-        self.current.setText(3, message)
-        self.current.setToolTip(3, message)
-        self.detail.setText(message)
+        self.current.setData(1, RAW, stage)
+        self.current.setData(3, RAW, message)
+        self.render_task(self.current)
+        self.detail.setText(self.current.text(3))
+
+    def render_task(self, item):
+        stage = item.data(1, RAW) or '待处理'
+        item.setText(1, self.message('并行处理中' if ' + ' in stage else stage))
+        item.setToolTip(1, self.message(stage))
+        detail = self.message(item.data(3, RAW) or '')
+        if stage == '待处理' and item.data(2, ROLE):
+            detail = self.t('原文字幕 · ', 'Source · ') + item.data(2, ROLE)
+        item.setText(3, detail)
+        item.setToolTip(3, detail)
 
     def show_steps(self, steps):
         item = self.current
         first = not item.childCount()
+        while item.childCount() > len(steps):
+            item.takeChild(item.childCount() - 1)
         for index, step in enumerate(steps):
             child = item.child(index)
             if child is None:
                 child = QTreeWidgetItem(item)
                 child.setFlags(Qt.ItemIsEnabled)
-            seconds = step.get('seconds', 0)
-            elapsed = f'{seconds:.2f} 秒' if seconds < 60 else clock_text(seconds)
-            status = step['status']
-            percent = step.get('percent')
-            child.setText(0, step['name'])
-            child.setText(1, status)
-            child.setText(2, '—' if status == '等待中' else elapsed)
-            child.setText(3, step.get('detail', ''))
-            child.setToolTip(3, child.text(3))
-            child.setText(4, '—' if percent is None else f'{percent:g}%')
-            color = {'进行中': '#105cad', '完成': '#126043', '失败': '#ac3026'}.get(status, '#556477')
-            child.setForeground(1, QColor(color))
-            child.setForeground(4, QColor(color))
+            child.setData(0, RAW, step)
+            self.render_step(child)
         if first and steps:
             item.setExpanded(True)
             self.queue.scrollToItem(item, QTreeWidget.PositionAtTop)
+
+    def render_step(self, child):
+        step = child.data(0, RAW)
+        seconds = step.get('seconds', 0)
+        elapsed = self.message(f'{seconds:.2f} 秒') if seconds < 60 else clock_text(seconds)
+        status = step['status']
+        percent = step.get('percent')
+        child.setText(0, self.message(step['name']))
+        child.setText(1, self.message(status))
+        child.setText(2, '—' if status == '等待中' else elapsed)
+        child.setText(3, self.message(step.get('detail', '')))
+        child.setToolTip(3, child.text(3))
+        child.setText(4, '—' if percent is None else f'{percent:g}%')
+        color = {'进行中': '#105cad', '完成': '#126043', '失败': '#ac3026'}.get(status, '#556477')
+        child.setForeground(1, QColor(color))
+        child.setForeground(4, QColor(color))
 
     def read(self, final=False):
         self.buffer += bytes(self.process.readAllStandardOutput())
@@ -588,15 +717,21 @@ class SubtitleWindow(QWidget):
             self.bar.setValue(100)
             self.current.setText(4, '100%')
             self.current.setData(1, ROLE, True)
-            stage = '已跳过' if self.current.text(1) == '已跳过' else '已完成'
-            self.report(stage, self.current.data(3, ROLE) or self.current.text(3))
+            stage = '已跳过' if self.current.data(1, RAW) == '已跳过' else '已完成'
+            message = self.current.data(3, RAW) or ''
+            output = self.current.data(3, ROLE)
+            if output:
+                note = '原文与译文语言相同，仅导出原文 · '
+                message = note + output if message.startswith(note) else output
+            self.report(stage, message)
         else:
-            reason = self.current.text(3) if self.current.text(1) == '失败' else self.error_line
+            reason = self.current.data(3, RAW) if self.current.data(1, RAW) == '失败' else self.error_line
             self.report('失败', reason or f'进程退出码 {code}')
         for i in range(self.current.childCount()):
             step = self.current.child(i)
-            if step.text(1) == '进行中':
-                step.setText(1, '已暂停' if self.stopping else '已结束')
+            if step.data(0, RAW)['status'] == '进行中':
+                step.setData(0, RAW, dict(step.data(0, RAW), status='已暂停' if self.stopping else '已结束'))
+                self.render_step(step)
                 step.setForeground(1, QColor('#556477'))
         self.current = None
         self.save()
@@ -634,13 +769,14 @@ class SubtitleWindow(QWidget):
     def closeEvent(self, event):
         if self.current:
             event.ignore()
-            if not self.stopping and QMessageBox.question(self, '正在处理', '停止并保留队列后关闭？') == QMessageBox.Yes:
+            if not self.stopping and QMessageBox.question(self, self.t('正在处理', 'Processing'), self.t('停止并保留队列后关闭？', 'Stop processing, save the queue and close?')) == QMessageBox.Yes:
                 if self.current:
                     self.closing = True
                     self.stop()
                 else:
                     event.accept()
             return
+        self.dependencies.shutdown()
         self.save()
         event.accept()
 
@@ -652,6 +788,7 @@ def main(argv=None):
     if len(argv) > 1:
         window.add(argv[1:])
     window.show()
+    window.dependencies.scan()
     return app.exec()
 
 

@@ -10,6 +10,7 @@ from unittest.mock import patch
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import subtitle_gui as gui
+import download_model
 
 
 class QueueTests(unittest.TestCase):
@@ -22,6 +23,9 @@ class QueueTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.state = self.root / 'queue.json'
+        patch.object(gui, 'MODEL', None).start()
+        patch.object(gui, 'system_language', return_value='zh').start()
+        self.addCleanup(patch.stopall)
         self.window = gui.SubtitleWindow(self.state)
         self.addCleanup(self.window.deleteLater)
         self.window.show()
@@ -32,7 +36,6 @@ class QueueTests(unittest.TestCase):
             path.touch()
         self.window.add([self.root, self.root / 'a/比赛.mp4'])
         self.worker = patch.object(self.window.process, 'start').start()
-        self.addCleanup(patch.stopall)
 
     def emit(self, **data):
         payload = (json.dumps(data, ensure_ascii=False) + '\n').encode()
@@ -40,13 +43,104 @@ class QueueTests(unittest.TestCase):
             self.window.read()
             self.window.read()
 
+    def test_disable_same_language(self):
+        w = self.window
+        self.assertEqual(['仅原文', '原文 + 中文', '原文 + 英文'],
+                         [w.language.itemText(i) for i in range(w.language.count())])
+        for code, disabled in [('en', 2), ('zh', 1)]:
+            w.language.setCurrentIndex(disabled)
+            w.source_language.setCurrentIndex(w.source_language.findData(code))
+            self.assertEqual('en', w.language.currentData())
+            self.assertTrue(w.secondary[0].isHidden())
+            self.assertEqual([i != disabled for i in range(3)],
+                             [w.language.model().item(i).isEnabled() for i in range(3)])
+            w.source_language.setCurrentIndex(0)
+            self.assertTrue(w.language.model().item(disabled).isEnabled())
+
+    def test_auto_same_language(self):
+        w = self.window
+        w.language.setCurrentIndex(w.language.findData('bilingual-en'))
+        w.begin()
+        steps = [dict(name=name, status='等待中') for name in ['语音识别', '英文翻译', '自动校对', '导出校验']]
+        self.emit(stage='语音识别', steps=steps)
+        self.emit(stage='完成', message='原文与译文语言相同，仅导出原文 · 3 条', output='video.orig.ass',
+                  steps=[dict(name=name, status='完成') for name in ['语音识别', '导出校验']])
+        w.finished(0, gui.QProcess.NormalExit)
+        self.assertEqual(2, w.items()[0].childCount())
+        self.assertIn('仅导出原文', w.items()[0].text(3))
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+        self.assertIn('source only', w.items()[0].text(3))
+        self.assertEqual('bilingual-en', w.language.currentData())
+        w.stop()
+        w.finished(1, gui.QProcess.CrashExit)
+
+    def test_language_switch(self):
+        w = self.window
+        self.assertEqual('auto', w.ui_language.currentData())
+        self.assertEqual(0, w.model.count())
+        self.assertNotIn('model_dir', w.options())
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+        self.assertEqual('Start', w.start.text())
+        self.assertEqual('Pending', w.items()[0].text(1))
+        self.assertEqual('Source only', w.language.itemText(w.language.findData('en')))
+        w.language.setCurrentIndex(w.language.findData('bilingual-en'))
+        self.assertFalse(w.secondary[0].isHidden())
+        w.begin()
+        args = self.worker.call_args.args[1]
+        self.assertEqual('bilingual-en', args[args.index('--language') + 1])
+        self.assertNotIn('--ui-language', args)
+        self.emit(stage='英文翻译', message='已译 2 / 3 条', percent=60,
+                  steps=[dict(name='英文翻译', status='进行中', seconds=3)])
+        self.assertEqual('Translate to English', w.current.child(0).text(0))
+        w.ui_language.setCurrentIndex(w.ui_language.findData('zh'))
+        self.assertEqual('进行中', w.current.child(0).text(1))
+        self.assertEqual('已译 2 / 3 条', w.current.text(3))
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+        self.emit(stage='失败', message='没有英文译文')
+        w.finished(1, gui.QProcess.NormalExit)
+        self.assertEqual('Failed', w.items()[0].text(1))
+        self.assertEqual('No English translation returned.', w.items()[0].text(3))
+        w.stop()
+        w.finished(1, gui.QProcess.CrashExit)
+        restored = gui.SubtitleWindow(self.state)
+        self.addCleanup(restored.deleteLater)
+        self.assertEqual('Resume', restored.start.text())
+        self.assertEqual('Source + English', restored.language.currentText())
+        with patch.object(gui, 'system_language', return_value='en'):
+            restored.ui_language.setCurrentIndex(0)
+            self.assertEqual('System', restored.ui_language.currentText())
+        restored.ui_language.setCurrentIndex(restored.ui_language.findData('zh'))
+        self.assertEqual('原文 + 英文', restored.language.currentText())
+
+    def test_download_selected_model(self):
+        w = self.window
+        with patch.object(download_model, 'ROOT', self.root):
+            with self.assertRaises(ValueError):
+                download_model.download_folder('../other')
+            folder = download_model.download_folder('small')
+            folder.mkdir(parents=True)
+            (folder/'model.bin').write_bytes(b'mock')
+            for file in ('config.json', 'tokenizer.json'):
+                (folder/file).write_text('{}', encoding='utf8')
+            script = self.root/'download_model.py'
+            script.write_text('import sys; sys.exit(0 if sys.argv[1] == "small" else 1)', encoding='utf8')
+            with patch.object(gui, 'APP', self.root), patch.object(gui.QMessageBox, 'warning') as warning:
+                menu = w.findChild(gui.QMenu)
+                action = next(a for a in menu.actions() if a.text() == 'small')
+                action.trigger()
+                warning.assert_not_called()
+                self.assertEqual(str(folder), w.options()['model_dir'])
+                w.download_model('medium')
+                warning.assert_called_once()
+                self.assertEqual([str(folder)], gui.preferences(self.state)['models'])
+
     def test_queue(self):
         w = self.window
         self.assertEqual(3, len(w.items()))
         self.assertEqual('SubMintAI', w.windowTitle())
         self.assertEqual('general', w.options()['scene'])
         self.assertEqual('auto', w.options()['source_language'])
-        self.assertEqual('zh', w.options()['language'])
+        self.assertEqual('en', w.options()['language'])
         self.assertTrue(w.secondary[0].isHidden())
         w.language.setCurrentIndex(w.language.findData('bilingual'))
         self.assertFalse(w.secondary[0].isHidden())
@@ -146,7 +240,8 @@ class QueueTests(unittest.TestCase):
             restored = gui.SubtitleWindow(self.state)
             self.addCleanup(restored.deleteLater)
             self.assertEqual(w.options(), restored.options())
-            restored.model.setCurrentIndex(0)
+            self.assertEqual(1, restored.model.count())
+            restored.model.setCurrentIndex(-1)
             restored.scene.setCurrentIndex(1)
             self.assertNotIn('model_dir', restored.options())
             self.assertNotIn('library', restored.options())

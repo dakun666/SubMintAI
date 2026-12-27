@@ -41,7 +41,7 @@ class Timeline:
             for name in active:
                 self.steps[name]['seconds'] = round(now - self.started[name], 3)
             steps = list(self.steps.values())
-            weights = {'提取音频': 4, '英文识别': 42, '中文翻译': 50, '封装 MKV': 15}
+            weights = {'提取音频': 4, '英文识别': 42, '中文翻译': 50, '英文翻译': 50, '封装 MKV': 15}
             total = sum(weights.get(s['name'], 1) for s in steps)
             percent = sum(weights.get(s['name'], 1)*(s['percent'] or 0) for s in steps)/total
             payload = dict(stage=stage or ' + '.join(active) or '准备',

@@ -58,8 +58,12 @@ def mux(video: Path, subtitle: Path, output: Path, language: str, progress, sour
     if output.suffix.lower() != ".mkv" or subtitle.suffix.lower() not in (".ass", ".srt"):
         raise ValueError("仅支持将 ASS 或 SRT 字幕封装为 MKV")
     codec = "ass" if subtitle.suffix.lower() == ".ass" else "subrip"
-    title = {"zh": "简体中文", "bilingual": "中文与原文", "en": "原文"}[language]
-    lang = LANGUAGES.get(source_language, "und") if language == "en" else "zho"
+    title, lang = {
+        "zh": ("简体中文", "zho"),
+        "bilingual": ("原文与中文", "zho"),
+        "bilingual-en": ("原文与英文", "eng"),
+        "en": ("原文", LANGUAGES.get(source_language, "und")),
+    }[language]
     rows = pysubs2.load(str(subtitle), encoding="utf-8-sig").get_text_events()
     if not rows or any(r.start < 0 or r.duration <= 0 or not r.plaintext.strip() for r in rows):
         raise ValueError("字幕为空或时间无效")

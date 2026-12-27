@@ -36,7 +36,6 @@ class MuxTest(unittest.TestCase):
             rows.append(pysubs2.SSAEvent(start=1000, end=2210, text="第一圈"))
             rows.append(pysubs2.SSAEvent(start=3000, end=5000, text="进站"))
             rows.save(str(srt))
-            rows.save(str(ass))
             meta = p / "chapters.txt"
             meta.write_text(";FFMETADATA1\ntitle=Race\n[CHAPTER]\nTIMEBASE=1/1000\n"
                             "START=0\nEND=8000\ntitle=Lap 1\n", encoding="utf8")
@@ -46,10 +45,20 @@ class MuxTest(unittest.TestCase):
                             "-map_metadata", "2", "-map_chapters", "2", "-c", "copy",
                             "-metadata:s:a:1", "language=fra", "-disposition:a:1", "0",
                             "-avoid_negative_ts", "disabled", multi], check=True)
-            for src, subtitle, lang, tracks in ((video, srt, "zh", 1), (multi, ass, "bilingual", 2)):
+            for src, subtitle, lang, tracks, title, code in (
+                    (video, srt, "zh", 1, "简体中文", "zho"),
+                    (video, srt, "bilingual-en", 1, "原文与英文", "eng"),
+                    (multi, ass, "bilingual", 2, "原文与中文", "zho")):
+                if lang in ("bilingual", "bilingual-en"):
+                    translations = ("第一圈", "进站") if code == "zho" else ("Lap one", "Pit stop")
+                    for row, source, translation in zip(rows, ("一周目", "ピットイン"), translations):
+                        row.text = source + r"\N" + translation
+                    rows.save(str(subtitle))
                 dest = p / (lang + ".mkv")
                 updates = []
-                mux(src, subtitle, dest, lang, updates.append)
+                mux(src, subtitle, dest, lang, updates.append, source_language="ja")
+                tags = _probe(dest)["streams"][-1]["tags"]
+                self.assertEqual((tags["title"], tags["language"]), (title, code))
                 self.assertEqual(updates, sorted(updates))
                 self.assertEqual((updates[0], updates[-1]), (0, 1))
                 for selector in ["v:0"] + [f"a:{i}" for i in range(tracks)]:
