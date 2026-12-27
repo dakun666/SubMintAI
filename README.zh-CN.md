@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-SubMintAI 支持在 Windows、macOS 和 Linux 上生成字幕，可通过桌面应用、命令行或本地 MCP 客户端使用。选择仅原文、原文 + 中文或原文 + 英文，即可生成独立的 ASS、SRT 文件，也可以把字幕作为可开关的轨道封装到新 MKV 中。
+SubMintAI 支持在 Windows、macOS 和 Linux 上生成字幕，可通过桌面应用、命令行或本地 MCP 客户端使用。可以仅保留原文，也可以在第二行显示译文。默认提供中文和英文，其他语言可通过[语言领域库](#添加翻译语言)扩展。可导出独立的 ASS、SRT 文件，或把字幕作为可开关的轨道封装到新 MKV 中。
 
 [下载 v0.1.0](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0) · [快速开始](#快速开始) · [领域库](#领域库) · [命令行](#命令行) · [MCP](#mcp) · [反馈问题](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
 
@@ -11,8 +11,8 @@ SubMintAI 支持在 Windows、macOS 和 Linux 上生成字幕，可通过桌面�
 | 功能 | 使用的工具 |
 | --- | --- |
 | 本地语音识别 | Whisper、FFmpeg |
-| GPU 加速 | CUDA、cuDNN |
-| 中文字幕翻译、英文字幕翻译 | [六种 AI CLI](#翻译和自动校对) 任选一种 |
+| GPU 加速 | NVIDIA CUDA 与 cuDNN、AMD Vulkan、Apple Metal |
+| 多语种字幕翻译 | [六种 AI CLI](#翻译和自动校对) 任选一种 |
 | 自动校对 | 与翻译共用所选 [AI CLI 和模型](#翻译和自动校对) |
 | MKV 内挂字幕 | FFmpeg |
 
@@ -20,25 +20,27 @@ SubMintAI 支持在 Windows、macOS 和 Linux 上生成字幕，可通过桌面�
 
 ### 1. 安装并启动
 
-在 [v0.1.0 发布页](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0) 下载对应平台的安装包。对照 `SHA256SUMS` 核验压缩包的 SHA-256，然后解压到当前用户可写的目录。运行命令前先进入解压后的 `SubMintAI-0.1.0` 文件夹。
+在 [v0.1.0 发布页](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0) 下载对应平台的安装包，打开前对照 `SHA256SUMS` 核验文件的 SHA-256。
 
 | 平台 | 安装包 | 首次安装 | 启动桌面应用 |
 | --- | --- | --- | --- |
-| Windows x64 | `SubMintAI-0.1.0-windows-x64.zip` | 双击 `安装.cmd`，或在 PowerShell 运行 `.\install.cmd` | `Start-GUI.cmd` |
-| macOS，Apple 芯片 | `SubMintAI-0.1.0-macos-arm64.zip` | `install.command` 或 `bash install.sh` | `Start-GUI.command` |
-| macOS，Intel 芯片 | `SubMintAI-0.1.0-macos-x64.zip` | `install.command` 或 `bash install.sh` | `Start-GUI.command` |
-| Linux x86-64 | `SubMintAI-0.1.0-linux-x86_64.tar.gz` | `bash install.sh` | `.submint/bin/submint gui` |
+| Windows x64 | `SubMintAI-0.1.0-windows-x64.exe` | 运行 Inno Setup 安装程序，选择当前用户可写的目录。 | 从开始菜单打开 SubMintAI。 |
+| macOS，Apple 芯片 | `SubMintAI-0.1.0-macos-arm64.dmg` | 打开 DMG，把 SubMintAI 拖入「应用程序」。 | 打开应用，首次运行时确认下载依赖。 |
+| macOS，Intel 芯片 | `SubMintAI-0.1.0-macos-x64.dmg` | 打开 DMG，把 SubMintAI 拖入「应用程序」。 | 打开应用，首次运行时确认下载依赖。 |
+| Linux x86-64 | `SubMintAI-0.1.0-linux-x86_64.tar.gz` | 解压到可写目录，进入 `SubMintAI-0.1.0` 后运行 `bash install.sh`。 | 运行 `.submint/bin/submint gui`。 |
 
-**安装需要联网。** 安装脚本会在项目内创建独立的 `.submint` 环境并下载依赖。优先使用与当前架构匹配的 Python 3.10–3.12。找不到合适的 Python 时，脚本会通过 `uv` 下载 Python 3.11。如果本机没有 `uv`，脚本会先下载并校验它。macOS 和 Linux 在此情况下需要 `curl`、`tar` 和 `sha256sum` 或 `shasum`。不同平台和架构请分别安装。
+**安装需要联网。** Windows 安装程序将依赖下载到所选目录，默认为 `%LOCALAPPDATA%\Programs\SubMintAI`。macOS 首次打开时将依赖下载到 `~/Library/Application Support/SubMintAI/0.1.0`。在终端中使用这个目录，安装失败时可查看其中的 `install.log`。
 
-服务器或无桌面环境可跳过 Qt，只安装[命令行](#命令行)和 [MCP 服务](#mcp)。Windows 运行 `.\install.cmd --cli-only`，macOS 或 Linux 运行 `bash install.sh --cli-only`。以后需要桌面应用时，去掉该参数重新安装即可。通过 Git 获取源码后也可使用相同的终端命令安装，[激活环境](#命令行)后运行 `submint gui`。
+程序会创建独立的 `.submint` 环境，优先使用与当前架构匹配的 Python 3.10–3.12。找不到合适的 Python 时，脚本会通过 `uv` 下载 Python 3.11。如果本机没有 `uv`，脚本会先下载并校验它。macOS 和 Linux 在此情况下需要 `curl`、`tar` 和 `sha256sum` 或 `shasum`。不同平台和架构请分别安装。
+
+**源码安装与无桌面环境。** 在源码目录中，Windows 用 PowerShell 运行 `.\install.cmd`，macOS 或 Linux 运行 `bash install.sh`。只需[命令行](#命令行)和 [MCP 服务](#mcp) 时，给源码安装命令加上 `--cli-only`，或在解压后的 Linux 发布包中运行 `bash install.sh --cli-only`，即可跳过 Qt。以后需要桌面应用时，去掉该参数重新安装，[激活环境](#命令行)后运行 `submint gui`。
 
 右上角「界面语言」默认跟随系统。中文系统使用简体中文，其他系统使用英文。可随时切换为简体中文或 English，设置自动保存，不影响字幕语言。
 
 点击右上角「环境检测」可查看启动时的检测结果、安装说明并重新检测。修改系统 PATH 后请重启程序。
 
 - 提取音频和封装 MKV 需要 FFmpeg。未安装时，已有原文字幕仍可生成外挂文件。
-- macOS 使用 CPU 识别语音。Windows 和 Linux 会检查 NVIDIA 显卡、计算类型和 cuBLAS 12、cuDNN 9 运行库。CUDA 不可用时自动使用 CPU。实际推理仍取决于模型和可用显存。
+- 程序会自动检测显卡厂商，推荐[识别模型和运行库](#选择识别引擎)。运行 `submint doctor` 可查看检测到的厂商 `gpus`、安装建议 `recommendations` 和依赖状态。
 - AI CLI 仅检查命令是否存在，不检查登录、模型权限和额度。缺少所选 CLI 时无法在线翻译或校对，仍可输出原文、复用缓存或使用全部命中的整句表。
 
 #### FFmpeg
@@ -47,11 +49,36 @@ SubMintAI 支持在 Windows、macOS 和 Linux 上生成字幕，可通过桌面�
 
 下载约 119 MB，请预留 400 MB 空间。修复时会将项目内的旧版本备份到 `.submint/ffmpeg-backup-<时间戳>/`。
 
-手动安装时，请确保能从 `PATH` 找到 `ffmpeg` 和 `ffprobe`。Windows 可将解压后的 `bin` 目录加入 `PATH`。已安装 Homebrew 的 macOS 可运行 `brew install ffmpeg`。Linux 使用发行版的软件包管理器，例如 Debian 或 Ubuntu 上的 `apt install ffmpeg`。重启程序后查看「环境检测」结果。
+手动安装时，请确保能从 `PATH` 找到完整的 FFmpeg。Windows 可将解压后的 `bin` 目录加入 `PATH`。已安装 Homebrew 的 macOS 可运行 `brew install ffmpeg`。Linux 使用发行版的软件包管理器，例如 Debian 或 Ubuntu 上的 `apt install ffmpeg`。重启程序后查看「环境检测」结果。
+
+#### 选择识别引擎
+
+在「环境检测」中查看硬件识别结果，「下载模型」菜单会标记推荐的模型分组。如果同时检测到 NVIDIA 和 AMD 显卡，会同时显示两组建议。选择模型即可确定识别引擎，程序不会将同一次识别拆给多张显卡并行处理。
+
+| 硬件 | 模型示例 | 识别引擎与加速方式 |
+| --- | --- | --- |
+| Windows 或 Linux 上的 NVIDIA 显卡 | `small` | faster-whisper，使用 CTranslate2 和 [CUDA](#可选的-nvidia-gpu-运行库) |
+| Windows x64 或 Linux x86-64 上的 AMD 显卡 | `ggml-small` | whisper.cpp，使用 [Vulkan](#编译-whispercpp) |
+| Apple M 系列芯片 | `ggml-small` | whisper.cpp，使用 [Metal](#编译-whispercpp) |
+| Intel Mac 或没有支持的显卡 | `small` | faster-whisper，使用 CPU |
+
+「命令可用」仅表示程序能运行。要确认实际使用的后端，请在新任务的「语音识别」步骤查看运行信息。CUDA 不可用时，CTranslate2 会使用 CPU。已安装的 whisper.cpp 遇到可识别的 GPU 初始化错误时，会改用 CPU 重试。若缺少 `whisper-cli`，需先安装，或选择 CTranslate2 模型。
+
+#### 编译 whisper.cpp
+
+如果 `PATH` 中已有兼容的 `whisper-cli`，点击「重新检测」即可跳过编译。要使用 GPU 加速，该程序需包含对应的 Vulkan 或 Metal 后端。自行编译前请安装 CMake 3.24 或更高版本，预留至少 2 GB 空间，并准备下表中的工具。
+
+| 平台 | 编译前准备 |
+| --- | --- |
+| Windows x64 | Visual Studio C++ 生成工具、包含 `glslc` 和 SPIRV-Headers 的 [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows)，以及支持 Vulkan 的显卡驱动。 |
+| Linux x86-64 | 支持 Vulkan 的显卡驱动和开发工具。Ubuntu 24.04 上安装 `build-essential cmake glslc libvulkan-dev spirv-headers`。 |
+| macOS arm64 | Xcode 命令行工具（`xcode-select --install`）和 CMake。程序会将 Metal 着色器内嵌到可执行文件中。 |
+
+在「环境检测」中点击「编译 Vulkan 版」或「编译 Metal 版」，也可运行 `submint install whisper-cpp`。程序下载 [whisper.cpp v1.9.6](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6) 源码并校验 SHA-256，在本机编译，确认命令可用后安装到 `.submint/whisper.cpp/`，可能需要几分钟。程序优先使用该目录中的版本，目录已存在时不会覆盖。
 
 #### 可选的 NVIDIA GPU 运行库
 
-在已安装兼容 NVIDIA 驱动的 Windows x64 电脑上，打开「环境检测」。若 CUDA 已可用，直接使用现有运行库即可。若提示运行库不可用，点击「下载 GPU 运行库」，阅读 NVIDIA 许可条款并确认。也可以继续使用 CPU。
+在已安装兼容 NVIDIA 驱动的 Windows x64 电脑上，打开「环境检测」。若 CUDA 已可用，直接使用现有运行库即可。若提示运行库不可用，点击「下载 NVIDIA 运行库」，阅读 NVIDIA 许可条款并确认。也可以继续使用 CPU。
 
 程序从 PyPI 下载固定版本的 [CUDA Runtime 12.6.77](https://pypi.org/project/nvidia-cuda-runtime-cu12/12.6.77/)、[cuBLAS 12.6.4.1](https://pypi.org/project/nvidia-cublas-cu12/12.6.4.1/) 和 [cuDNN 9.10.2.21](https://pypi.org/project/nvidia-cudnn-cu12/9.10.2.21/)。下载约 1.13 GB，请预留 3 GB 空间。程序先核对 SHA-256 并试加载核心 DLL，通过后安装到 `.submint/cuda-runtime/`，再自动检测环境。不会修改驱动、系统 PATH 或已有安装。
 
@@ -63,13 +90,16 @@ Linux 用户可按照 [faster-whisper GPU 安装说明](https://github.com/SYSTR
 
 | 你手上的素材 | 操作 |
 | --- | --- |
-| 只有视频 | 点击「下载模型」自行选择型号，或用「导入模型」选择已有的本地模型目录。默认自动检测源语言，也可手动选择英语、日语、韩语、法语、德语、西班牙语或中文。 |
+| 只有视频 | 点击「下载模型」或「导入模型」。「源语言」默认为自动识别，也可从约 100 种语言中手动选择，包括日语、阿拉伯语、西班牙语和法语。 |
 | 视频和原文字幕 | 选中视频，点击「指定原文字幕」，选择 UTF-8 编码的 SRT 或 ASS。程序直接读取字幕文本和时间轴，导出时重新应用样式。 |
 | 需要翻译 | 选择双语字幕，并配置[一种 AI CLI](#翻译和自动校对)。 |
 
-**安装包不附带模型，也没有预选型号。** 在桌面应用中点击「下载模型」，从 tiny、base、small、medium、large-v2、large-v3 和 large-v3-turbo 中选择。程序从 Hugging Face 下载对应的多语言模型，按字节统计进度，以 MB 显示所有模型文件的已下载量和总大小。模型保存到本机 `models/downloads/<型号>/`，校验成功后自动选中。
+**安装包不附带模型，也没有预选型号。** 在「下载模型」中选择「faster-whisper · CTranslate2」或「whisper.cpp · GGML」分组，再选择 tiny、base、small、medium、large-v2、large-v3 或 large-v3-turbo。GGML 型号带有 `ggml-` 前缀。程序从 Hugging Face 下载对应的多语言模型，以 MB 显示所有文件的已下载量和总大小，保存到 `models/downloads/<型号>/`，校验成功后自动选中。
 
-**手动导入**需要使用 CTranslate2 格式的 Whisper 模型，例如 [faster-whisper-small](https://huggingface.co/Systran/faster-whisper-small)。下载完整的多语言模型目录，保留 `model.bin`、`config.json`、`tokenizer.json` 以及随附词表和配置。不能直接导入 GGUF 或原版 Whisper 的 `.pt` 文件。
+**导入模型**时，请为每个模型单独准备一个文件夹。
+
+- CTranslate2 模型需要完整目录，例如 [faster-whisper-small](https://huggingface.co/Systran/faster-whisper-small)。保留 `model.bin`、`config.json`、`tokenizer.json` 以及随附词表和配置。
+- whisper.cpp 模型目录中只放一个 [GGML 模型文件](https://huggingface.co/ggerganov/whisper.cpp)，例如 `ggml-small.bin`，不要混入 CTranslate2 的 `model.bin`。导入时选择所在目录。GGUF 和原版 Whisper 的 `.pt` 文件不能直接导入。
 
 如果有多个音轨，识别使用第一条音轨。自动检测会沿用首个音频片段的语言。如果片头有较长音乐或包含多种语言，建议指定主要语言。
 
@@ -77,7 +107,7 @@ Linux 用户可按照 [faster-whisper GPU 安装说明](https://github.com/SYSTR
 
 #### 翻译和自动校对
 
-**只有选择「原文 + 中文」或「原文 + 英文」时，才会显示「AI CLI」和「AI 模型」。** 安装下表中的一种工具，登录或配置模型服务，确保 SubMintAI 能从 `PATH` 找到对应命令。翻译和自动校对可能消耗账号额度。
+**只有选择双语字幕时，才会显示「AI CLI」和「AI 模型」。** 安装下表中的一种工具，登录或配置模型服务，确保 SubMintAI 能从 `PATH` 找到对应命令。翻译和自动校对可能消耗账号额度。
 
 | AI CLI | 命令 | `--ai-cli` 参数值 |
 | --- | --- | --- |
@@ -115,8 +145,9 @@ Linux 用户可按照 [faster-whisper GPU 安装说明](https://github.com/SYSTR
 | 仅原文 | `--language en` | 保留源语言，不调用翻译。 |
 | 原文 + 中文 | `--language bilingual` | 原文在上，简体中文在下。源语言为中文时此项置灰。 |
 | 原文 + 英文 | `--language bilingual-en` | 原文在上，英文在下。源语言为英语时此项置灰。 |
+| 原文 + 其他语言 | 例如法语用 `--language bilingual-fr` | 按目标语言代码选择。桌面应用中可[导入领域库](#添加翻译语言)添加选项。 |
 
-切换源语言后，如果当前双语选项不可用，会切回「仅原文」。自动识别时两个双语选项都可选，按视频分别判断。同语时只导出原文。没有语言标记的现成字幕建议手动指定源语言。
+切换源语言后，如果当前双语选项不可用，会切回「仅原文」。自动识别时按视频分别判断，同语时只导出原文。没有语言标记的现成字幕建议手动指定源语言。
 
 | 输出 | 适合的用途 |
 | --- | --- |
@@ -128,11 +159,26 @@ Linux 用户可按照 [faster-whisper GPU 安装说明](https://github.com/SYSTR
 
 ## 领域库
 
+### 添加翻译语言
+
+源语言、翻译目标语言和界面语言可以独立设置。例如，要增加法语，请把下面的内容保存为 UTF-8 编码的 `french.json`。只需名称和小写 ISO 639 目标语言代码，无需添加术语或整句译文。
+
+```json
+{"name": "Français", "language": "fr"}
+```
+
+- 在**桌面应用**中点击「导入领域库」，选择 `french.json`，然后在「字幕内容」中选择原文加法语。
+- 在**命令行**中直接使用 `--language bilingual-fr`，无需领域库。可将 `fr` 替换为其他支持的语言代码，如西班牙语 `es` 或日语 `ja`。
+- 启动 **MCP 服务**时允许翻译，并用 `--library` 指定 `french.json` 的绝对路径。客户端即可在默认的中英文选项之外选择 `bilingual-fr`。
+
+### 添加领域术语
+
 无需领域库时选择「通用」。如需使用领域库，可从独立仓库 [SubMintAI-Glossaries](https://github.com/dakun666/SubMintAI-Glossaries) 另行下载 JSON 文件，或将下方示例以 UTF-8 编码保存为 `station.json`。点击「导入领域库」并选择该文件。
 
 ```json
 {
   "name": "车站广播",
+  "language": "zh",
   "domain": "rail",
   "context": "这些车站广播介绍列车到站和站台变更情况。",
   "review_prefixes": ["Platform"],
@@ -146,7 +192,7 @@ Linux 用户可按照 [faster-whisper GPU 安装说明](https://github.com/SYSTR
 }
 ```
 
-`name` 必填。`domain` 是可选的单行分类标签，最多 40 个字符。下表各项至少填写一项。识别热词适用于所有输出模式。背景信息和复核前缀适用于中英文翻译与校对，术语和整句映射仅用于中文翻译。
+`name` 必填。`domain` 是可选的单行分类标签，最多 40 个字符。旧领域库省略 `language` 时默认为中文（`zh`），需至少提供下表中的一项。仅当翻译目标语言与领域库的 `language` 一致时，才会使用 `terms` 和 `phrases`。`context`、`hotwords` 和 `review_prefixes` 可跨语言共用。
 
 | 字段 | 用途 | 使用建议 |
 | --- | --- | --- |
@@ -195,6 +241,15 @@ submint models list
 submint run videos --model small --source-language ja --format srt --output out
 ```
 
+使用 AMD Vulkan 或 Apple Metal 前，请先完成[编译准备](#编译-whispercpp)。已有兼容的 `whisper-cli` 时跳过安装命令。
+
+```sh
+submint doctor
+submint install whisper-cpp
+submint models download ggml-small
+submint run videos --model ggml-small --source-language ja --format srt --output out
+```
+
 可用 `submint models import PATH` 或 `submint glossaries import PATH` 登记本地模型目录或领域库 JSON 文件。返回的名称可用于 `--model` 或 `--glossary`。运行 `submint glossaries list` 可查看领域库名称。如需直接指定路径，改用 `--model-dir` 或 `--library`，同一项只选名称或路径之一。
 
 生成双语字幕前先配置[一种 AI CLI](#翻译和自动校对)。这些任务可能将字幕文本发送给相应服务。下面第二个生成命令使用[示例领域库](#领域库)，输出带双语字幕的新 MKV。
@@ -203,11 +258,12 @@ submint run videos --model small --source-language ja --format srt --output out
 submint ai-models claude
 submint run talk.mp4 --source-subtitles talk.ja.srt --source-language ja --language bilingual-en --ai-cli claude --format srt
 submint run station.mp4 --model small --source-language en --language bilingual --library station.json --delivery mkv
+submint run talk.mp4 --source-subtitles talk.en.srt --source-language en --language bilingual-fr --format srt
 ```
 
 `--source-language` 指定源语言。出于兼容性，`--language en` 始终表示**仅原文**。翻译工具默认为 Codex，`--ai-model` 可指定模型 ID，省略时使用所选 CLI 的默认模型。例如 `--ai-cli gemini --ai-model flash` 选择 Gemini 的 Flash 别名。有桌面环境时，可用 `submint open-output out` 打开已有输出目录。
 
-**Windows x64** 可运行 `submint install ffmpeg` 安装或修复项目内的 FFmpeg。需要 GPU 加速时，先阅读 [NVIDIA 软件包及许可条款](#可选的-nvidia-gpu-运行库)，同意后再运行 `submint install cuda --accept-nvidia-license`。
+**Windows x64** 可运行 `submint install ffmpeg` 安装或修复项目内的 FFmpeg。需要 NVIDIA GPU 加速时，先阅读 [NVIDIA 软件包及许可条款](#可选的-nvidia-gpu-运行库)，同意后再运行 `submint install cuda --accept-nvidia-license`。
 
 ### 管理持久化队列
 
@@ -226,7 +282,8 @@ submint queue --name lessons run
 | 变量 | 用途 |
 | --- | --- |
 | `SUBTITLE_MODEL` | 可显式指定本地 Whisper 模型目录。未设置且没有原文字幕时，需先选择模型或传入 `--model-dir`。 |
-| `SUBTITLE_CUDA_DIR` | 包含兼容 CUDA 运行库的目录。识别优先使用可用的 CUDA 设备，无可用设备时使用 CPU。 |
+| `SUBTITLE_CUDA_DIR` | 指定 CTranslate2 使用的 CUDA 运行库目录。 |
+| `SUBMINT_CPU_ONLY` | 设为 `1` 可让两种识别引擎都使用 CPU。 |
 | `PYVIDEOTRANS_HOME` | 可选的 pyVideoTrans 根目录，可从其 `ffmpeg/` 子目录读取工具。直接使用系统 `PATH` 时无需设置。 |
 
 ## MCP
@@ -260,11 +317,11 @@ Windows 上将 `command` 改为 `C:/SubMintAI-0.1.0/.submint/Scripts/python.exe`
 | `pause` | 请求暂停，等待 `status` 返回 `paused`。 |
 | `resume` | 在当前连接中继续暂停的任务或重试失败的任务。 |
 
-例如，调用 `generate` 时传入 `{"video":"talk.mp4","source_subtitles":"talk.en.srt","format":"srt","output":"out"}`。`language` 默认为 `en`（仅原文），允许翻译后可选 `bilingual` 添加中文或 `bilingual-en` 添加英文。任务运行期间请保持连接。
+例如，调用 `generate` 时传入 `{"video":"talk.mp4","source_subtitles":"talk.en.srt","format":"srt","output":"out"}`。`language` 默认为 `en`（仅原文），允许翻译后可选 `bilingual` 添加中文或 `bilingual-en` 添加英文。要增加法语，请按上面的[语言领域库](#添加翻译语言)示例，在服务启动参数中追加 `"--library", "/absolute/french.json"`，再给 `generate` 传入 `"language":"bilingual-fr"`。任务运行期间请保持连接。
 
 ## 开发与反馈
 
-以下命令需要在 Git 源码仓库中运行。请先完成完整安装、激活环境并确认 FFmpeg 可用。自动测试使用本地测试数据，无需下载模型或调用真实翻译服务。打包脚本读取 `HEAD` 已提交的文件，在 `dist/` 下生成四个平台的安装包。
+以下命令需要在 Git 源码仓库中运行。请先完成完整安装、激活环境并确认 FFmpeg 可用。自动测试使用本地测试数据，无需下载模型或调用真实翻译服务。打包脚本读取 `HEAD` 已提交的文件，在 `dist/` 下生成 Linux 发布包和 Windows、macOS 的中间 ZIP 文件。发布流程随后使用 Inno Setup 生成 Windows EXE，并在对应架构的 Mac 上生成 DMG。
 
 ```sh
 python -m unittest discover -s tests
