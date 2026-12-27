@@ -370,6 +370,11 @@ def run(args):
     english = Path(args.english).resolve(strict=True) if args.english else next(
         (path for code in codes for ext in ('srt','ass')
          if (path := video.with_suffix(f'.{code}.{ext}')).is_file()), None)
+    if root := os.environ.get('SUBMINT_MEDIA_ROOT'):
+        # Check the worker's actual selection, including automatically matched sidecars.
+        for path in (video, english, Path(args.output)):
+            if path and not path.resolve().is_relative_to(root):
+                raise ValueError('Media path outside the allowed directory.')
     library = load_library(args.library) if args.library else dict(name='通用', terms={}, phrases={}, hotwords=[])
     model_dir = args.model_dir or MODEL
     if not english:

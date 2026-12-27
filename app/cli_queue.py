@@ -101,7 +101,8 @@ def worker_events(job, stop):
     for key, value in job['options'].items():
         if value is not None:
             args.append('--' + key.replace('_', '-') + '=' + str(value))
-    child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    env = dict(os.environ, SUBMINT_MEDIA_ROOT=job['root']) if 'root' in job else None
+    child = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              encoding='utf8', errors='replace', start_new_session=os.name == 'posix',
                              creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
     finished = threading.Event()

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import cli_queue as queue
-from ai_cli import MODELS as SUGGESTIONS, PROVIDERS
+from ai_cli import MODELS as SUGGESTIONS, PROVIDERS, model_id
 from dependency_check import check
 from download_model import MODELS, download, download_folder
 from fast_subtitles import add_options
@@ -67,6 +67,13 @@ def parser():
     gui.add_argument('--ui-language', choices=('auto','zh','en'))
     gui.add_argument('paths', nargs='*')
     commands.add_parser('open-output', help='Open an existing output folder').add_argument('folder', type=Path)
+    agent = commands.add_parser('mcp', help='Serve a local agent over MCP stdio')
+    agent.add_argument('--root', type=Path, required=True, help='Allowed media directory')
+    agent.add_argument('--model-dir', type=Path)
+    agent.add_argument('--library', type=Path)
+    agent.add_argument('--allow-translation', action='store_true', help='Allow sending subtitles to the AI CLI')
+    agent.add_argument('--ai-cli', choices=PROVIDERS, default='codex')
+    agent.add_argument('--ai-model', type=model_id, default='')
     return cli
 
 
@@ -110,6 +117,10 @@ def make_jobs(args):
 def main(argv=None):
     args = parser().parse_args(argv)
     command = args.command
+    if command == 'mcp':
+        from agent_server import serve
+        sys.stdin.reconfigure(encoding='utf8')
+        return serve(args, VERSION, emit)
     if command == 'gui':
         try:
             from subtitle_gui import main as gui
