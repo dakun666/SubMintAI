@@ -971,12 +971,14 @@ class SubtitleWindow(QWidget):
         event.accept()
 
 
-def main(argv=None):
+def main(argv=None, ui_language=None):
     argv = sys.argv if argv is None else argv
     app = QApplication(argv)
     app.setApplicationName('SubMintAI')
     app.setWindowIcon(QIcon(str(APP / 'SubMintAI.ico')))
     window = SubtitleWindow()
+    if ui_language:
+        window.ui_language.setCurrentIndex(window.ui_language.findData(ui_language))
     if len(argv) > 1:
         window.add(argv[1:])
     window.show()

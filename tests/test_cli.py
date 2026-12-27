@@ -1,0 +1,94 @@
+"""Offline subprocess checks for the CLI, without Qt, model weights or accounts."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+
+class CommandLine(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.app = self.root / 'app'
+        shutil.copytree(Path(__file__).resolve().parents[1]/'app', self.app, ignore=shutil.ignore_patterns('__pycache__'))
+        self.media = self.root/'media'
+        self.media.mkdir()
+        for name in ('a clip.mp4','字幕.mkv','old.zh-en.srt.mkv'):
+            (self.media/name).touch()
+        self.source = self.root/'sample.srt'
+        self.source.write_text('1\n00:00:00,000 --> 00:00:01,000\nHello\n', encoding='utf8')
+        self.cmd = [sys.executable, str(self.app/'submint.py')]
+        self.env = dict(os.environ, PYTHONUTF8='1', SUBTITLE_MODEL='')
+
+    def cli(self, *args, code=0):
+        result = subprocess.run([*self.cmd, *args], cwd=self.root, encoding='utf8', env=self.env,
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout[-800:])
+        return json.loads(result.stdout.splitlines()[-1])
+
+    def test_directory_and_original(self):
+        for name in ('a clip.en.srt','字幕.orig.srt'):
+            shutil.copyfile(self.source, self.media/name)
+        opts = ('run','media','--output','out','--format','srt')
+        result = self.cli(*opts)
+        self.assertEqual(result['index'], 2)
+        self.assertEqual(len(list((self.root/'out').glob('*.srt'))), 2)
+        self.assertIn('Hello', Path(result['output']).read_text('utf8'))
+        self.assertEqual(self.cli(*opts)['stage'], '已跳过')
+        self.assertIn('error', self.cli(*opts, '--source-subtitles', 'sample.srt', code=1))
+
+    def test_queue_edit_failure_and_restart(self):
+        self.cli('queue','add','media','--font-size','36','--margin','20','--position','top-left')
+        self.assertEqual(len(self.cli('queue','add','media')['jobs']), 2)
+        self.cli('queue','move','2','1')
+        job = self.cli('queue','source','1','sample.srt')['jobs'][0]
+        self.assertTrue(job['video'].endswith('字幕.mkv'))
+        self.cli('queue','run',code=1)
+        jobs = self.cli('queue','list')['jobs']
+        self.assertEqual([j['status'] for j in jobs], ['done','failed'])
+        self.assertIn('Hello', Path(jobs[0]['progress']['output']).read_text('utf8'))
+        self.cli('queue','source','2','sample.srt')
+        self.assertEqual(self.cli('queue','resume')['index'], 2)
+        self.assertEqual(len(self.cli('queue','remove','1')['jobs']), 1)
+        self.assertEqual(self.cli('queue','clear')['jobs'], [])
+        self.assertTrue(self.source.exists())
+        self.assertIn('error', self.cli('queue','--name','../other','list',code=1))
+
+    def test_pause_while_worker_silent(self):
+        (self.app/'fast_subtitles.py').rename(self.app/'engine.py')
+        (self.app/'fast_subtitles.py').write_text(
+            'from engine import add_options\nif __name__ == "__main__":\n import time\n time.sleep(25)\n', encoding='utf8')
+        self.cli('queue','add','media')
+        with subprocess.Popen([*self.cmd,'queue','run'], cwd=self.root, env=self.env) as runner:
+            try:
+                for _ in range(40):
+                    if self.cli('queue','list')['jobs'][0]['status'] == 'running':
+                        break
+                    time.sleep(.1)
+                self.cli('queue','clear',code=1)
+                self.cli('queue','pause')
+                self.assertEqual(runner.wait(timeout=8),130)
+                self.assertEqual(self.cli('queue','list')['jobs'][0]['status'], 'paused')
+            finally:
+                if runner.poll() is None:
+                    runner.kill()
+
+    def test_registry(self):
+        (self.root/'station.json').write_text('{"name":"Station","phrases":{"Hello":"你好"}}',encoding='utf8')
+        self.cli('glossaries','import','station.json')
+        self.assertIn('Station', self.cli('glossaries','list')['registered'])
+        event = self.cli('run','media/a clip.mp4','--source-subtitles','sample.srt','--glossary','Station',
+                         '--language','bilingual','--format','srt')
+        self.assertIn('Hello\n你好', Path(event['output']).read_text('utf8'))
+        folder = self.root/'test-model'
+        folder.mkdir()
+        for name in ('model.bin','config.json','tokenizer.json'):
+            (folder/name).write_text('{}',encoding='utf8')
+        self.cli('models','import',folder)
+        self.assertEqual(self.cli('models','list')['registered']['test-model'],str(folder))

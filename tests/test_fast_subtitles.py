@@ -151,6 +151,7 @@ class FastSubtitles(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'tokenizer.json'):
                 self.execute('--language', 'en')
 
+    @patch.object(f, 'check', lambda _: '')
     def test_asr_and_parallel_order(self):
         def stream(video, job, progress, audio_progress, source_language, model_dir, hotwords):
             audio_progress(1,1,False)
@@ -269,6 +270,7 @@ class FastSubtitles(unittest.TestCase):
             self.assertEqual(remote.call_args.args[3], 'en')
             self.assertEqual(pysubs2.load(event['output'])[0].plaintext, '进站。\nPit now.')
 
+    @patch.object(f, 'check', lambda _: '')
     def test_detected_language_skips_translation_on_first_run_and_resume(self):
         self.make_model()
         self.video = self.folder/'second.mp4'
