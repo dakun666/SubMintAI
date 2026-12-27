@@ -1,10 +1,28 @@
-"""Strictly local, data-only domain dictionaries and CTranslate2 model folders."""
+"""Strictly local, data-only domain dictionaries and Whisper model folders."""
 import json
 from pathlib import Path
 
 
+def ggml_model(path):
+    if not path:
+        return None
+    files = list(Path(path).glob('ggml-*.bin'))
+    if not files:
+        return None
+    if len(files) > 1 or (Path(path) / 'model.bin').exists():
+        raise ValueError('Use a separate folder for each Whisper model.')
+    return files[0]
+
+
 def validate_model(path):
     path = Path(path).resolve()
+    if ggml := ggml_model(path):
+        if not ggml.is_file() or ggml.stat().st_size <= 4:
+            raise ValueError('Incomplete whisper.cpp model')
+        with ggml.open('rb') as stream:
+            if stream.read(4) != b'lmgg':
+                raise ValueError('Invalid whisper.cpp GGML model')
+        return path
     for name in ('model.bin', 'config.json', 'tokenizer.json'):
         file = path / name
         if not file.is_file() or not file.stat().st_size:

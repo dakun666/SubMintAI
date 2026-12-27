@@ -10,6 +10,7 @@ from subtitle_library import validate_model
 from subtitle_paths import ROOT
 
 MODELS = ('tiny', 'base', 'small', 'medium', 'large-v2', 'large-v3', 'large-v3-turbo')
+MODELS += tuple('ggml-' + name for name in MODELS)
 FILES = ('config.json', 'preprocessor_config.json', 'tokenizer.json', 'vocabulary.json', 'vocabulary.txt', 'model.bin')
 
 
@@ -25,14 +26,17 @@ def download(name):
     from tqdm.auto import tqdm
 
     folder = download_folder(name)
-    repo = _MODELS[name]
+    ggml = name.startswith('ggml-')
+    repo = 'ggerganov/whisper.cpp' if ggml else _MODELS[name]
+    files = (name + '.bin',) if ggml else FILES
+    required = set(files) if ggml else {'config.json', 'tokenizer.json', 'model.bin'}
     try:
         info = HfApi().model_info(repo, files_metadata=True, token=False, timeout=15)
     except (OSError, RuntimeError, ValueError):
         # Preserve the offline behavior of snapshot_download for completed models.
         return validate_model(folder)
-    sizes = {f.rfilename: f.size for f in info.siblings if f.rfilename in FILES}
-    if not {'config.json', 'tokenizer.json', 'model.bin'} <= sizes.keys() or any(type(s) is not int or s <= 0 for s in sizes.values()):
+    sizes = {f.rfilename: f.size for f in info.siblings if f.rfilename in files}
+    if not required <= sizes.keys() or any(type(s) is not int or s <= 0 for s in sizes.values()):
         raise ValueError('Missing model file sizes')
     total = sum(sizes.values())
     done = 0
@@ -68,7 +72,7 @@ def download(name):
         file_download._get_progress_bar_context = progress_context
     try:
         report(0, True)
-        for filename in FILES:
+        for filename in files:
             if filename not in sizes:
                 continue
             size = sizes[filename]

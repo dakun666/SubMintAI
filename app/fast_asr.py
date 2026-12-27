@@ -11,6 +11,7 @@ from pathlib import Path
 from dependency_check import check
 from ffmpeg_progress import run_progress
 from runtime_io import atomic_json
+from subtitle_library import ggml_model
 from subtitle_paths import FF, PROBE, MODEL, CUDA_DIR
 
 RATE = 16000
@@ -255,15 +256,18 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
 
     job.mkdir(parents=True, exist_ok=True)
     hotwords = (hotwords or "").strip() or None
-    version = [3, __version__, str(model_dir.resolve()), source_language, hotwords]
-    for name in ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt", "vocabulary.json", "preprocessor_config.json"):
+    ggml = ggml_model(model_dir)
+    version = [3, 'whisper.cpp-1' if ggml else __version__, str(model_dir.resolve()), source_language, hotwords]
+    files = (ggml.name,) if ggml else ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt",
+                                      "vocabulary.json", "preprocessor_config.json")
+    for name in files:
         path = model_dir / name
         if name == "model.bin" or path.is_file():
             stat = path.stat()
             version.append([name, stat.st_size, stat.st_mtime_ns])
     language = None if source_language == "auto" else source_language
     model = None
-    gpu = os.getenv('SUBMINT_CPU_ONLY') != '1' and not check('cuda')
+    gpu = not ggml and os.getenv('SUBMINT_CPU_ONLY') != '1' and not check('cuda')
     last = 0
     for offset, audio, total in _audio(video, job, audio_progress):
         progress(offset / RATE, total)
@@ -275,8 +279,12 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
         if rows is not None:
             language = detected
         else:
+            if ggml:
+                from whisper_cpp import decode
+                language, rows, backend = decode(ggml, audio, language, hotwords)
+                progress(offset / RATE, total, 'whisper.cpp · ' + backend)
             # CUDA libraries can fail on the first decode, after model construction succeeds.
-            while True:
+            while not ggml:
                 try:
                     if model is None:
                         compute = "int8_float32" if gpu else "int8"
@@ -297,6 +305,7 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
                         rows.append(cue)
                         progress(offset / RATE + cue["end"], total)
                     language = detected
+                    progress(offset / RATE + (rows[-1]['end'] if rows else 0), total, 'CUDA' if gpu else 'CPU')
                     break
                 except (RuntimeError, OSError) as error:
                     if not gpu or not re.search("cuda|cublas|cudnn|nvidia|gpu", str(error), re.I):

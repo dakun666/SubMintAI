@@ -16,7 +16,7 @@ from ai_cli import PROVIDERS, command, model_id, prepare_workdir, response_text
 from dependency_check import check
 from subtitle_paths import ROOT, MODEL, DEFAULT_FONT
 from subtitle_inputs import LANGUAGES
-from subtitle_library import load_library, validate_model
+from subtitle_library import ggml_model, load_library, validate_model
 from subtitle_timing import clock_text
 from runtime_io import acquire_lock, release_lock, atomic_json
 from fast_asr import cached_language, transcribe
@@ -198,10 +198,14 @@ def pipeline(video, english, job, target, clock, library, source_language, model
                 detail += f' · 复用 {reused} 条'
             clock.update(TRANSLATION_STEPS[target], progress, detail)
 
-    def progress(seconds, total):
-        nonlocal ratio
+    backend = ''
+
+    def progress(seconds, total, device=None):
+        nonlocal ratio, backend
+        if device:
+            backend = ' · ' + device
         ratio = min(.9999, seconds / total)
-        clock.update(reading, int(100 * ratio), f'{clock_text(seconds)} / {clock_text(total)} · {len(rows)} 条')
+        clock.update(reading, int(100 * ratio), f'{clock_text(seconds)} / {clock_text(total)} · {len(rows)} 条{backend}')
         collect()
 
     def collect():
@@ -262,7 +266,7 @@ def pipeline(video, english, job, target, clock, library, source_language, model
             except OSError:
                 emit('已保留临时音频', 50, '临时音频正在使用，不影响导出')
         ratio = 1
-        clock.finish(reading, f'{len(rows)} 条', cached)
+        clock.finish(reading, f'{len(rows)} 条{backend}', cached)
         while target and submitted < len(rows):
             submit()
         while pending:
@@ -381,9 +385,10 @@ def run(args):
         if not model_dir:
             raise ValueError('请先下载或导入识别模型，或指定原文字幕')
         model_dir = validate_model(model_dir)
+    ggml = None if english else ggml_model(model_dir)
     source = identity(english) if english else (
         'asr-v5', args.source_language, library['hotwords'], str(model_dir),
-        [identity(model_dir / name) for name in ('model.bin','config.json','tokenizer.json','vocabulary.txt',
+        ['whisper.cpp-1', identity(ggml)] if ggml else [identity(model_dir / name) for name in ('model.bin','config.json','tokenizer.json','vocabulary.txt',
                                                 'vocabulary.json','preprocessor_config.json') if (model_dir/name).is_file()])
     key = digest(repr((identity(video), source)).encode())[:20]
     job = CACHE / key
