@@ -1,0 +1,194 @@
+name: Release 0.1.0
+
+on:
+  push:
+    branches: [main]
+    tags: ['v0.1.0']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'verify-main' || 'release-v0.1.0' }}
+
+env:
+  TAG: v0.1.0
+  PYTHONUTF8: '1'
+  SUBMINT_CPU_ONLY: '1'
+  HF_HUB_OFFLINE: '1'
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      object: ${{ steps.tag.outputs.object }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || 'refs/tags/v0.1.0' }}
+          persist-credentials: false
+      - id: tag
+        run: |
+          commit=$(git rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_REF" == "refs/tags/$TAG" ]]; then
+            object=$(git rev-parse "refs/tags/$TAG")
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              [[ "$GITHUB_SHA" == "$commit" || "$GITHUB_SHA" == "$object" ]]
+            fi
+            echo "object=$object" >> "$GITHUB_OUTPUT"
+            test -s docs/release-0.1.0.md
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            archive: windows-x64.zip
+          - os: ubuntu-24.04
+            archive: linux-x86_64.tar.gz
+          - os: macos-15
+            archive: macos-arm64.zip
+          - os: macos-15-intel
+            archive: macos-x64.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Install missing Qt system libraries
+        if: runner.os == 'Linux'
+        run: |
+          packages=(libgl1 libegl1 libopengl0 libdbus-1-3 libfontconfig1 libxkbcommon0 libxcb-cursor0)
+          if ! dpkg -s "${packages[@]}" >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          fi
+      - name: Unpack the native release
+        run: |
+          python scripts/package_release.py --ref HEAD --version 0.1.0
+          archive=dist/SubMintAI-0.1.0-${{ matrix.archive }}
+          python -c 'import shutil, sys; shutil.unpack_archive(sys.argv[1], "smoke")' "$archive"
+          cd smoke/SubMintAI-0.1.0
+          python -m py_compile install.py
+      - name: Install the Linux or macOS desktop package
+        if: runner.os != 'Windows'
+        working-directory: smoke/SubMintAI-0.1.0
+        run: |
+          sh -n install.sh
+          sh -n scripts/bootstrap.sh
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sh -n Start-GUI.command
+            sh install.command --help
+          fi
+          bash install.sh
+          test "$(.submint/bin/submint --version)" = "submint ${TAG#v}"
+          echo 'SUBMINT_PYTHON=.submint/bin/python' >> "$GITHUB_ENV"
+      - name: Install the Windows desktop package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: smoke/SubMintAI-0.1.0
+        run: |
+          foreach ($file in 'install.cmd', '安装.cmd', 'Start-GUI.cmd') {
+            if (!(Get-Item -LiteralPath $file).Length) { throw "Empty installer $file" }
+          }
+          $errors = $null
+          $path = (Resolve-Path scripts/bootstrap.ps1).Path
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
+          if ($errors) { throw ($errors -join "`n") }
+          '' | .\安装.cmd --help
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\install.cmd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((.\.submint\Scripts\submint.cmd --version) -ne "submint $($env:TAG.Substring(1))") { throw "Launcher failed" }
+          'SUBMINT_PYTHON=.submint/Scripts/python.exe' >> $env:GITHUB_ENV
+      - name: Run offline installer, CLI and MCP tests
+        run: |
+          "smoke/SubMintAI-0.1.0/$SUBMINT_PYTHON" -m unittest tests.test_install tests.test_package_release tests.test_cli tests.test_mcp
+      - name: Open the desktop window offscreen
+        working-directory: smoke/SubMintAI-0.1.0
+        run: |
+          "$SUBMINT_PYTHON" - <<'PY'
+          import sys
+          import faster_whisper
+          from PySide6.QtWidgets import QApplication
+          sys.path.insert(0, "app")
+          from subtitle_gui import SubtitleWindow
+          app = QApplication([])
+          window = SubtitleWindow()
+          window.model_delay.stop()
+          window.show()
+          app.processEvents()
+          assert window.isVisible()
+          assert window.close()
+          app.processEvents()
+          PY
+      - name: Export subtitles with the installed CLI
+        working-directory: smoke/SubMintAI-0.1.0
+        run: |
+          touch clip.mp4
+          printf '1\n00:00:00,100 --> 00:00:01,500\nSample caption.\n\n' > clip.en.srt
+          "$SUBMINT_PYTHON" app/submint.py run clip.mp4 --source-subtitles clip.en.srt --source-language en --output out --language en --format srt
+          "$SUBMINT_PYTHON" - <<'PY'
+          import pysubs2
+          rows = pysubs2.load("out/clip.en.srt", encoding="utf8")
+          assert [(s.start, s.end, s.plaintext) for s in rows] == [(100, 1500, "Sample caption.")]
+          PY
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/v0.1.0'
+    needs: [source, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Build and checksum the four release packages
+        run: |
+          python scripts/package_release.py --ref HEAD --version 0.1.0
+          cd dist
+          sha256sum SubMintAI-0.1.0-{linux-x86_64.tar.gz,macos-arm64.zip,macos-x64.zip,windows-x64.zip} > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publish verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ needs.source.outputs.object }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$TAG_OBJECT"
+          files=(dist/SubMintAI-0.1.0-{linux-x86_64.tar.gz,macos-arm64.zip,macos-x64.zip,windows-x64.zip} dist/SHA256SUMS)
+          notes=(--title "SubMintAI $TAG" --notes-file docs/release-0.1.0.md --verify-tag)
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == true ]]; then
+              gh release upload "$TAG" "${files[@]}" --clobber
+              gh release edit "$TAG" "${notes[@]}" --draft=false
+            else
+              # A retry must never replace a published binary.
+              gh release download "$TAG" --dir existing
+              cmp dist/SHA256SUMS existing/SHA256SUMS
+              (cd existing && sha256sum -c SHA256SUMS)
+            fi
+          else
+            gh release create "$TAG" "${notes[@]}" "${files[@]}"
+          fi
