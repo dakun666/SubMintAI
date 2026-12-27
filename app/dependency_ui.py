@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer
-from PySide6.QtWidgets import QDialog, QGridLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QDialog, QGridLayout, QLabel, QMessageBox, QPushButton
 
 from ai_cli import PROVIDERS
 
@@ -17,10 +17,11 @@ SETUP_URLS = {
 }
 TOOLS = {
     'ffmpeg': ('FFmpeg', 'https://ffmpeg.org/download.html'),
-    'ffprobe': ('ffprobe', 'https://ffmpeg.org/download.html'),
     'cuda': ('CUDA', 'https://github.com/SYSTRAN/faster-whisper#gpu'),
     **{key: (name, SETUP_URLS[key]) for key, name in PROVIDERS.items()},
 }
+CHECKS = set(TOOLS) | {'ffprobe'}
+INSTALL_FFMPEG, INSTALL_CUDA = 2, 3
 
 
 class Dependencies(QPushButton):
@@ -53,10 +54,12 @@ class Dependencies(QPushButton):
         self.timeout.stop()
         try:
             data = json.loads(bytes(self.worker.readAllStandardOutput()))
-            if code or not isinstance(data, dict) or set(data) != set(TOOLS):
+            if code or not isinstance(data, dict) or set(data) != CHECKS:
+                raise ValueError()
+            if any(data[key] not in ('', 'missing', 'broken') for key in ('ffmpeg', 'ffprobe')):
                 raise ValueError()
         except ValueError:
-            data = dict.fromkeys(TOOLS, 'broken')
+            data = dict.fromkeys(CHECKS, 'broken')
         self.apply(data)
 
     def apply(self, data):
@@ -81,7 +84,7 @@ class Dependencies(QPushButton):
         busy = self.worker.state() != QProcess.NotRunning
         self.setEnabled(not busy)
         selected = self.owner.ai_cli.currentData()
-        count = sum(bool(reason) for key, reason in self.results.items() if key not in PROVIDERS or key == selected)
+        count = sum((self.media_missing(), bool(self.results.get('cuda')), bool(self.results.get(selected))))
         if busy:
             text = t('检测环境中…', 'Checking…')
         elif count:
@@ -105,6 +108,11 @@ class Dependencies(QPushButton):
             status = {'': t('可用', 'Ready'), 'missing': t('未安装', 'Missing'),
                       'runtime': t('运行库不可用', 'Runtime unavailable'),
                       'no_gpu': t('无可用显卡', 'No compatible GPU')}.get(reason, t('检测失败', 'Check failed'))
+            if key == 'ffmpeg' and self.media_missing():
+                reason = 'unavailable'
+                status = t('需安装或修复', 'Install or repair')
+            if key == 'cuda' and reason == '':
+                status = t('可用，无需下载', 'Ready, no download needed')
             label = QLabel(status)
             label.setStyleSheet('color: #a34208' if reason else 'color: #126043')
             if key == w.ai_cli.currentData():
@@ -115,22 +123,52 @@ class Dependencies(QPushButton):
             link.setOpenExternalLinks(True)
             grid.addWidget(link, i, 2)
         note = QLabel(t(
-            '• 提取音频和内挂 MKV 需要 FFmpeg 与 ffprobe。请将两个程序放入 PATH。已有原文字幕仍可导出外挂文件。\n'
+            '• 提取音频和内挂 MKV 需要 FFmpeg。已有原文字幕仍可导出外挂文件。\n'
             '• GPU 加速需要兼容的 NVIDIA 驱动、CUDA 12 的 cuBLAS 和 cuDNN 9。不可用时自动使用 CPU。\n'
             '• 翻译和校对只需安装并配置所选的 AI 命令行工具。仅检查命令是否存在，不验证账号或额度。\n'
             '• 修改系统环境变量后请重启程序。其他安装完成后可重新检测。',
-            '• Add FFmpeg and ffprobe to PATH for audio extraction and MKV output. Existing subtitles can still be exported.\n'
+            '• FFmpeg is needed for audio extraction and MKV output. Existing subtitles can still be exported.\n'
             '• GPU acceleration needs an NVIDIA driver, cuBLAS for CUDA 12 and cuDNN 9. Otherwise CPU is used.\n'
             '• Install and configure the selected AI CLI for translation and review. Only command availability is checked.\n'
             '• Restart after changing environment variables. Otherwise, recheck after installation.'))
         note.setWordWrap(True)
         note.setMinimumWidth(440)
         grid.addWidget(note, len(TOOLS), 0, 1, 3)
+        if self.media_missing():
+            install = QPushButton(t('下载安装 FFmpeg', 'Download and install FFmpeg'))
+            install.setEnabled(w.current is None)
+            install.setAutoDefault(False)
+            install.clicked.connect(lambda: dialog.done(INSTALL_FFMPEG))
+            grid.addWidget(install, len(TOOLS) + 1, 0)
+        if self.results.get('cuda') == 'runtime':
+            download = QPushButton(t('下载 GPU 运行库…', 'Download GPU libraries…'))
+            download.setEnabled(w.current is None)
+            download.setAutoDefault(False)
+            download.clicked.connect(lambda: dialog.done(INSTALL_CUDA))
+            grid.addWidget(download, len(TOOLS) + 1, 1)
         retry = QPushButton(t('重新检测', 'Recheck'))
         retry.clicked.connect(dialog.accept)
         grid.addWidget(retry, len(TOOLS) + 1, 2)
-        if dialog.exec() == QDialog.Accepted:
+        result = dialog.exec()
+        if result == QDialog.Accepted:
             self.scan()
+        elif result == INSTALL_FFMPEG and w.current is None and self.media_missing():
+            w.download_ffmpeg()
+        elif result == INSTALL_CUDA and w.current is None and self.results.get('cuda') == 'runtime':
+            confirm = QMessageBox(QMessageBox.Question, t('下载 GPU 运行库', 'Download GPU libraries'), t(
+                '将从 PyPI 下载 NVIDIA 运行库并安装到 .submint/cuda-runtime。下载量约 1.13 GB，至少需要 3 GB 可用空间。',
+                'Download NVIDIA libraries from PyPI into .submint/cuda-runtime? The download is about 1.13 GB '
+                'and requires at least 3 GB of free space.'),
+                QMessageBox.Yes | QMessageBox.No, w)
+            packages = ('nvidia-cuda-runtime-cu12', 'nvidia-cublas-cu12', 'nvidia-cudnn-cu12')
+            confirm.setInformativeText(t('请阅读并同意以下软件包的 NVIDIA 许可条款。',
+                                         'Please review and accept the NVIDIA license terms for these packages.')
+                                       + ''.join(f'<br><a href="https://pypi.org/project/{p}/">{p}</a>' for p in packages))
+            confirm.button(QMessageBox.Yes).setText(t('同意并下载', 'Agree and download'))
+            confirm.button(QMessageBox.No).setText(t('取消', 'Cancel'))
+            confirm.setDefaultButton(QMessageBox.No)
+            if confirm.exec() == QMessageBox.Yes and w.current is None:
+                w.download_cuda()
 
     def shutdown(self):
         if self.worker.state() != QProcess.NotRunning:

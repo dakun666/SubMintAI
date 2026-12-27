@@ -1,7 +1,10 @@
 """Desktop queue for ASS and SRT subtitle exports."""
 import json
 import os
+import shutil
 import sys
+import sysconfig
+import tempfile
 import time
 from pathlib import Path
 
@@ -16,7 +19,7 @@ from PySide6.QtWidgets import (
 from subtitle_timing import clock_text
 from runtime_io import atomic_json
 from subtitle_library import load_library, validate_model
-from subtitle_paths import MODEL
+from subtitle_paths import CUDA_DIR, LOCAL_CUDA, LOCAL_FFMPEG, MODEL
 from subtitle_messages import LABELS, english_message
 from ai_cli import MODELS as AI_MODELS, PROVIDERS, model_id
 from dependency_ui import Dependencies
@@ -486,24 +489,92 @@ class SubtitleWindow(QWidget):
             self.detail.setText(self.t(f'已选用 {label} · {path}', f'Selected {label} · {path}'))
             self.save()
 
-    def download_model(self, name):
-        dialog = QProgressDialog(self.t(f'正在从 Hugging Face 下载 {name}…', f'Downloading {name} from Hugging Face…'),
-                                 self.t('取消', 'Cancel'), 0, 0, self)
+    def run_download(self, label, script, argument, progress=False):
+        dialog = QProgressDialog(label, self.t('取消', 'Cancel'), 0, 100 if progress else 0, self)
         worker = QProcess(dialog)
         worker.setProcessEnvironment(self.process.processEnvironment())
+
+        def update():
+            while worker.canReadLine():
+                try:
+                    value = json.loads(bytes(worker.readLine()))['percent']
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if type(value) is int and 0 <= value < 100:
+                    dialog.setValue(value)
+
+        if progress:
+            worker.readyReadStandardOutput.connect(update)
         worker.finished.connect(lambda code, status: dialog.done(1 if code == 0 and status == QProcess.NormalExit else 2))
         worker.errorOccurred.connect(lambda _: dialog.done(2))
-        worker.start(str(PYTHON), [str(APP / 'download_model.py'), name])
-        success = dialog.exec()
+        worker.start(str(PYTHON), [str(APP / script), str(argument)])
+        result = dialog.exec()
         if worker.state() != QProcess.NotRunning:
             worker.kill()
             worker.waitForFinished()
-        if success == 1:
+        dialog.deleteLater()
+        return result
+
+    def download_model(self, name):
+        label = self.t(f'正在从 Hugging Face 下载 {name}…', f'Downloading {name} from Hugging Face…')
+        result = self.run_download(label, 'download_model.py', name)
+        if result == 1:
             self.add_resource(self.model, download_folder(name))
-        elif success == 2:
+        elif result == 2:
             QMessageBox.warning(self, self.t('下载失败', 'Download failed'),
                                 self.t('请检查网络和磁盘空间，或导入本地模型。', 'Check your connection and disk space, or import a local model.'))
-        dialog.deleteLater()
+
+    def download_ffmpeg(self):
+        if self.current or not self.dependencies.media_missing():
+            return
+        label = self.t('正在下载并校验 FFmpeg…', 'Downloading and verifying FFmpeg…')
+        self.install_runtime('FFmpeg', LOCAL_FFMPEG, 'download_ffmpeg.py', label, 400)
+
+    def download_cuda(self):
+        if self.current or self.dependencies.results.get('cuda') != 'runtime':
+            return
+        title = self.t('GPU 运行库', 'GPU libraries')
+        if CUDA_DIR != LOCAL_CUDA or LOCAL_CUDA.exists():
+            QMessageBox.warning(self, title, self.t(
+                '已指定自定义运行库或本地目录已存在。请检查 SUBTITLE_CUDA_DIR、显卡驱动和运行库，程序不会覆盖已有文件。',
+                'A custom path or local installation exists. Check SUBTITLE_CUDA_DIR, drivers and libraries. No files were overwritten.'))
+            return
+        label = self.t('正在下载并校验 NVIDIA 运行库…', 'Downloading and verifying NVIDIA libraries…')
+        self.install_runtime(title, LOCAL_CUDA, 'download_cuda.py', label, 3000)
+
+    def install_runtime(self, title, destination, script, label, space_mb):
+        if sysconfig.get_platform() != 'win-amd64':
+            QMessageBox.warning(self, title, self.t('仅支持 Windows x64。', 'Requires Windows x64.'))
+            return
+        try:
+            destination.parent.mkdir(exist_ok=True)
+            if shutil.disk_usage(destination.parent).free < space_mb * 1_000_000:
+                QMessageBox.warning(self, title, self.t(f'请预留 {space_mb} MB 空间。',
+                                                       f'Free up at least {space_mb} MB of disk space.'))
+                return
+            with tempfile.TemporaryDirectory(dir=destination.parent, prefix='install-') as work:
+                result = self.run_download(label, script, work, progress=True)
+                if result == 0:
+                    return
+                if result != 1:
+                    raise OSError('Download failed')
+                staged = Path(work) / destination.name
+                backup = None
+                if destination == LOCAL_FFMPEG and destination.is_dir():
+                    backup = destination.with_name(f'ffmpeg-backup-{time.time_ns()}')
+                    destination.rename(backup)
+                try:
+                    staged.rename(destination)
+                except OSError:
+                    if backup:
+                        backup.rename(destination)
+                    raise
+        except OSError:
+            QMessageBox.warning(self, title, self.t(
+                '下载、校验或安装失败。请检查网络、目录权限和磁盘空间。',
+                'Download, verification or installation failed. Check network access, permissions and free space.'))
+            return
+        self.dependencies.scan()
 
     def choose_model(self):
         folder = QFileDialog.getExistingDirectory(self, self.t('选择本机 CTranslate2 Whisper 模型文件夹', 'Choose a local CTranslate2 Whisper model folder'))
@@ -627,8 +698,8 @@ class SubtitleWindow(QWidget):
         blocked = self.dependencies.media_missing() and self.delivery.currentData() == 'mkv'
         checking = self.dependencies.worker.state() != QProcess.NotRunning
         self.start.setEnabled(not self.current and done < len(items) and not blocked and not checking)
-        self.start.setToolTip(self.t('请先安装 FFmpeg 和 ffprobe，或改用外挂字幕',
-                                     'Install FFmpeg and ffprobe or choose sidecar output.') if blocked else '')
+        self.start.setToolTip(self.t('请先安装 FFmpeg，或改用外挂字幕',
+                                     'Install FFmpeg or choose sidecar output.') if blocked else '')
         resume = failed or self.stopping or self.restored
         self.start.setText(self.t('继续生成', 'Resume') if resume else self.t('开始生成', 'Start'))
         if not items:

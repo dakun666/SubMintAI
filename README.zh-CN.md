@@ -14,18 +14,17 @@ SubMintAI 是一款 Windows 批量字幕工具。拖入视频或整个文件夹�
 | GPU 加速 | CUDA、cuDNN |
 | 中文字幕翻译、英文字幕翻译 | [六种 AI CLI](#翻译和自动校对) 任选一种 |
 | 自动校对 | 与翻译共用所选 [AI CLI 和模型](#翻译和自动校对) |
-| MKV 内挂字幕 | FFmpeg、ffprobe |
+| MKV 内挂字幕 | FFmpeg |
 
 ## 快速开始
 
 ### 1. 安装并启动
 
-准备 Windows 10 或 11、Git、Python 3.10 或 3.11 和 [FFmpeg](https://ffmpeg.org/download.html)。将包含 `ffmpeg.exe` 和 `ffprobe.exe` 的目录加入 `PATH`，然后在 PowerShell 中运行以下命令。
+在 Windows 10 或 11 上安装 Git 和 Python 3.10 或 3.11，然后在 PowerShell 中运行以下命令。启动后可在程序内安装 [FFmpeg](#ffmpeg)。
 
 ```powershell
 git clone https://github.com/dakun666/SubMintAI.git
 cd SubMintAI
-Get-Command ffmpeg, ffprobe
 py -3.11 -m venv .submint
 .\.submint\Scripts\python.exe -m pip install -r requirements.txt
 .\.submint\Scripts\python.exe app\subtitle_gui.py
@@ -37,9 +36,25 @@ py -3.11 -m venv .submint
 
 点击右上角「环境检测」可查看启动时的检测结果、安装说明并重新检测。修改系统 PATH 后请重启程序。
 
-- FFmpeg 和 ffprobe 均需能运行。缺少任一工具时，不能提取音频或封装 MKV，已有原文字幕仍可生成外挂文件。
+- 提取音频和封装 MKV 需要 FFmpeg。未安装时，已有原文字幕仍可生成外挂文件。
 - CUDA 检测会检查显卡、计算类型和 cuBLAS 12、cuDNN 9 运行库。不可用时自动使用 CPU。实际推理仍取决于模型和可用显存。
 - AI CLI 仅检查命令是否存在，不检查登录、模型权限和额度。缺少所选 CLI 时无法在线翻译或校对，仍可输出原文、复用缓存或使用全部命中的整句表。
+
+#### FFmpeg
+
+如果「环境检测」显示 FFmpeg 可用，无需重复下载。在 Windows x64 上，可在「环境检测」中一键下载安装 FFmpeg。程序从 [FFmpeg 官网](https://ffmpeg.org/download.html)列出的 Windows 构建提供方 [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 下载 Essentials ZIP，校验 SHA-256 后安装到项目的 `.submint/ffmpeg/` 目录，并自动重新检测环境。程序优先使用该目录，不修改系统 `PATH`。
+
+下载约 119 MB，请预留 400 MB 空间。修复时会将项目内的旧版本备份到 `.submint/ffmpeg-backup-<时间戳>/`。
+
+如需手动安装，请解压 Windows 版 FFmpeg，将完整的 `bin` 目录加入 `PATH`，重启程序后查看「环境检测」结果。
+
+#### 可选的 NVIDIA GPU 运行库
+
+在已安装兼容 NVIDIA 驱动的 Windows x64 电脑上，打开「环境检测」。若 CUDA 已可用，直接使用现有运行库即可。若提示运行库不可用，点击「下载 GPU 运行库」，阅读 NVIDIA 许可条款并确认。也可以继续使用 CPU。
+
+程序从 PyPI 下载固定版本的 [CUDA Runtime 12.6.77](https://pypi.org/project/nvidia-cuda-runtime-cu12/12.6.77/)、[cuBLAS 12.6.4.1](https://pypi.org/project/nvidia-cublas-cu12/12.6.4.1/) 和 [cuDNN 9.10.2.21](https://pypi.org/project/nvidia-cudnn-cu12/9.10.2.21/)。下载约 1.13 GB，请预留 3 GB 空间。程序先核对 SHA-256 并试加载核心 DLL，通过后安装到 `.submint/cuda-runtime/`，再自动检测环境。不会修改驱动、系统 PATH 或已有安装。
+
+如果其他位置已有兼容的 DLL，可将 `SUBTITLE_CUDA_DIR` 指向该目录并重启程序。自定义路径优先，下载器不会覆盖已有目录或替换自定义路径。
 
 ### 2. 选择字幕来源
 
@@ -178,7 +193,7 @@ $python = ".\.submint\Scripts\python.exe"
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:SubMintAI.exe app\SubMintAI.cs
 ```
 
-运行自动测试需要 FFmpeg 和 ffprobe，无需下载识别模型或调用真实翻译服务。
+运行自动测试需要 FFmpeg，无需下载识别模型或调用真实翻译服务。
 
 ```powershell
 .\.submint\Scripts\python.exe -m unittest discover -s tests

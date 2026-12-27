@@ -434,7 +434,7 @@ def run(args):
         if args.delivery == 'mkv' or (not have_source and not (job/'audio.pcm').exists()):
             unavailable = [tool for tool in ('ffmpeg', 'ffprobe') if check(tool)]
             if unavailable:
-                raise RuntimeError('请安装或修复 ' + ', '.join(unavailable) + '，然后重新检测环境')
+                raise RuntimeError('请安装或修复 FFmpeg，然后重新检测环境')
         names = ['读取原文'] if have_source else ['提取音频', '语音识别']
         if target:
             names.extend([TRANSLATION_STEPS[target], '自动校对'])

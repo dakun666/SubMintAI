@@ -29,8 +29,7 @@ _MESSAGES = {
     '复制原画和音轨': 'Copying video and audio', '原画和音轨': 'Video and audio',
     '成品已校验': 'Output verified', '成品校验失败': 'Output verification failed.',
     '任务仍在运行，不能重复启动': 'This task is already running.',
-    **{f'请安装或修复 {name}，然后重新检测环境': f'Install or repair {name}, then recheck dependencies.'
-       for name in ('ffmpeg', 'ffprobe', 'ffmpeg, ffprobe')},
+    '请安装或修复 FFmpeg，然后重新检测环境': 'Install or repair FFmpeg, then recheck dependencies.',
     '没有中文译文': 'No Chinese translation returned.',
     '没有英文译文': 'No English translation returned.',
     '没有可用的原文字幕': 'No usable source subtitles.',

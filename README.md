@@ -14,18 +14,17 @@ SubMintAI is a batch subtitle tool for Windows. Drop in videos or folders to gen
 | GPU acceleration | CUDA and cuDNN |
 | Subtitle translation into Chinese or English | Any of the [six AI CLIs](#translation-and-proofreading) |
 | Automatic proofreading | The same [AI CLI and model](#translation-and-proofreading) as translation |
-| Embedding subtitles in MKV | FFmpeg and ffprobe |
+| Embedding subtitles in MKV | FFmpeg |
 
 ## Quick start
 
 ### 1. Install and launch
 
-Use Windows 10 or 11, Git, Python 3.10 or 3.11, and [FFmpeg](https://ffmpeg.org/download.html). Add the folder containing `ffmpeg.exe` and `ffprobe.exe` to `PATH`, then run these commands in PowerShell.
+On Windows 10 or 11, install Git and Python 3.10 or 3.11, then run these commands in PowerShell. You can install [FFmpeg](#ffmpeg) from the app after launch.
 
 ```powershell
 git clone https://github.com/dakun666/SubMintAI.git
 cd SubMintAI
-Get-Command ffmpeg, ffprobe
 py -3.11 -m venv .submint
 .\.submint\Scripts\python.exe -m pip install -r requirements.txt
 .\.submint\Scripts\python.exe app\subtitle_gui.py
@@ -37,9 +36,25 @@ The **Interface** setting at the top right defaults to **System**. Chinese syste
 
 Use **Dependencies** at the top right to review startup checks, open setup guides, and run the checks again. Restart the app after changing the system `PATH`.
 
-- Both FFmpeg and ffprobe must work for audio extraction and MKV output. With existing source subtitles, you can still export sidecar files if either tool is missing.
+- Audio extraction and MKV output require FFmpeg. With existing source subtitles, you can still export sidecar files without it.
 - The CUDA check covers the GPU, supported compute types, and the cuBLAS 12 and cuDNN 9 libraries. The app falls back to CPU if CUDA is unavailable. Inference also depends on the model and available GPU memory.
 - The AI CLI check looks for the command only. It cannot verify sign-in, model access, or quota. If the selected CLI is missing, you can still export source subtitles, reuse cached results, or use a phrase table that covers every cue.
+
+#### FFmpeg
+
+If **Dependencies** shows FFmpeg as ready, skip the download. On Windows x64, you can install FFmpeg directly from **Dependencies**. SubMintAI downloads the Essentials ZIP from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/), a Windows build provider listed on the [FFmpeg download page](https://ffmpeg.org/download.html). It verifies the SHA-256 checksum, installs the tools in the project's `.submint/ffmpeg/` folder, and automatically rechecks the environment. This folder takes priority without changing your system `PATH`.
+
+The download is about 119 MB. Allow 400 MB of free space. Repairs keep the previous project copy in `.submint/ffmpeg-backup-<timestamp>/`.
+
+To install manually, extract the Windows build, add its entire `bin` folder to `PATH`, then restart SubMintAI and check **Dependencies**.
+
+#### Optional NVIDIA GPU libraries
+
+On Windows x64 with a compatible NVIDIA driver, open **Dependencies**. If CUDA is ready, keep the existing libraries. If the runtime is missing, choose **Download GPU libraries**, review the NVIDIA license terms, and confirm. You can also continue on CPU.
+
+SubMintAI downloads pinned Windows packages for [CUDA Runtime 12.6.77](https://pypi.org/project/nvidia-cuda-runtime-cu12/12.6.77/), [cuBLAS 12.6.4.1](https://pypi.org/project/nvidia-cublas-cu12/12.6.4.1/) and [cuDNN 9.10.2.21](https://pypi.org/project/nvidia-cudnn-cu12/9.10.2.21/) from PyPI. The download is about 1.13 GB. Allow 3 GB of free space. The app verifies SHA-256 checksums and loads the core DLLs before installing them in `.submint/cuda-runtime/`, then rechecks the environment. It leaves drivers, system PATH, and existing installations unchanged.
+
+If you already have compatible DLLs elsewhere, point `SUBTITLE_CUDA_DIR` at their folder and restart. A custom path takes priority. The downloader will not overwrite an existing directory or override a custom path.
 
 ### 2. Choose the subtitle source
 
@@ -178,7 +193,7 @@ The optional Windows launcher starts the GUI using the repository’s `.submint`
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:SubMintAI.exe app\SubMintAI.cs
 ```
 
-Automated tests require FFmpeg and ffprobe. They run without model downloads or live translation services.
+Automated tests require FFmpeg. They run without model downloads or live translation services.
 
 ```powershell
 .\.submint\Scripts\python.exe -m unittest discover -s tests
