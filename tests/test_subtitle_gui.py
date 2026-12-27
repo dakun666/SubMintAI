@@ -211,6 +211,19 @@ class QueueTests(unittest.TestCase):
                 warning.assert_called_once()
                 self.assertEqual([str(folder)], gui.preferences(self.state)['models'])
 
+    def test_ggml_menu_and_errors_follow_interface_language(self):
+        w = self.window
+        w.dependencies.apply(dict(gpus=['amd'], cuda='no_gpu', whisper_cpp='missing'))
+        self.assertIn('推荐', w.model_groups[True].text())
+        self.assertIn('环境检测', w.message('whisper-cli not found'))
+        self.assertIn('退出码 3', w.message('whisper-cli failed (exit 3)'))
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+        self.assertIn('Recommended for AMD Vulkan', w.model_groups[True].text())
+        self.assertIn('whisper.cpp', w.model_download.toolTip())
+        with patch.object(w, 'download_model') as download:
+            next(a for a in w.model_download.menu().actions() if a.text() == 'ggml-small').trigger()
+            download.assert_called_once_with('ggml-small')
+
     def test_queue(self):
         w = self.window
         self.assertEqual(3, len(w.items()))

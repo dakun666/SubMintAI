@@ -67,8 +67,115 @@ class DependencyGates(unittest.TestCase):
             w.dependencies.details()
         layout = w.findChild(QDialog).layout()
         labels = [layout.itemAtPosition(i, 0).widget().text() for i in range(len(TOOLS))]
-        self.assertCountEqual(labels, ['FFmpeg', 'CUDA', 'Codex CLI', 'Claude Code',
+        self.assertCountEqual(labels, ['FFmpeg', 'CUDA', 'whisper.cpp', 'Codex CLI', 'Claude Code',
                                        'Gemini CLI', 'Cursor CLI', 'OpenCode', 'DeepSeek Harness (selected)'])
+
+    def test_whisper_cpp_build_requires_confirmation_and_supported_platform(self):
+        w = self.w
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+
+        def open_dialog(dialog):
+            grid = dialog.layout()
+            column = grid.itemAtPosition(2, 2).widget()
+            self.assertIn('does not verify GPU acceleration', grid.itemAtPosition(len(TOOLS), 0).widget().text())
+            if target:
+                self.assertEqual(column.text(), 'Build for ' + target)
+                self.assertEqual(column.isEnabled(), w.current is None)
+                column.click()
+            else:
+                self.assertIsInstance(column, gui.QLabel)
+            return dialog.result()
+
+        with patch.object(QDialog, 'exec', open_dialog), patch.object(w, 'install_whisper_cpp') as install, \
+                patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes) as prompt:
+            for system, arch, target in [('win32', 'AMD64', 'Vulkan'), ('linux', 'x86_64', 'Vulkan'),
+                                         ('darwin', 'arm64', 'Metal'), ('darwin', 'x86_64', None)]:
+                self.platform.platform = system
+                self.build.return_value = 'win-amd64' if system == 'win32' else system
+                w.dependencies.apply(dict.fromkeys(CHECKS, '') | dict(whisper_cpp='missing'))
+                with patch('platform.machine', return_value=arch):
+                    w.dependencies.details()
+            self.assertEqual(install.call_count, 3)
+            target = 'Metal'
+            with patch('platform.machine', return_value='arm64'):
+                prompt.return_value = QMessageBox.No
+                w.dependencies.details()
+                w.current = w.items()[0]
+                w.dependencies.details()
+            self.assertEqual(prompt.call_count, 4)
+            self.assertEqual(install.call_count, 3)
+
+    def test_gpu_detection_recommends_models_without_downloading(self):
+        w = self.w
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+        cases = [
+            ('win32', ['nvidia'], '', 'small', None),
+            ('win32', ['nvidia', 'amd'], 'runtime', 'small', 'Vulkan'),
+            ('win32', ['amd'], 'runtime', 'ggml-small', 'Vulkan'),
+            ('linux', ['amd'], 'no_gpu', 'ggml-small', 'Vulkan'),
+            ('darwin', ['apple'], 'no_gpu', 'ggml-small', 'Metal'),
+            ('win32', [], 'runtime', None, 'Vulkan'),
+        ]
+        with patch.object(w, 'run_download') as download:
+            for system, gpus, cuda, model, build in cases:
+                self.platform.platform = system
+                self.build.return_value = 'win-amd64' if system == 'win32' else system
+                results = dict.fromkeys(CHECKS, '') | dict(cuda=cuda, whisper_cpp='missing', gpus=gpus)
+                with patch.object(w.dependencies.worker, 'readAllStandardOutput', return_value=json.dumps(results).encode()):
+                    w.dependencies.finished(0)
+                self.assertEqual(w.model.placeholderText(), f'Try {model}' if model else 'No model selected')
+                self.assertEqual('Recommended' in w.model_groups[False].text(), 'nvidia' in gpus)
+                self.assertEqual('Recommended' in w.model_groups[True].text(), bool({'amd', 'apple'} & set(gpus)))
+                with patch('platform.machine', return_value='arm64' if system == 'darwin' else 'x86_64'), \
+                        patch.object(QDialog, 'exec', return_value=QDialog.Rejected):
+                    w.dependencies.details()
+                grid = w.findChildren(QDialog)[-1].layout()
+                notes = grid.itemAtPosition(len(TOOLS), 0).widget().text()
+                if build:
+                    self.assertIn(build, grid.itemAtPosition(2, 2).widget().text())
+                    self.assertIn('CMake', notes)
+                    self.assertIn('glslc' if build == 'Vulkan' else 'Xcode', notes)
+                if gpus and 'nvidia' not in gpus:
+                    self.assertNotIn('CUDA', notes)
+                    self.assertEqual(w.dependencies.text(), 'Selected tools ready')
+                offer_cuda = grid.itemAtPosition(len(TOOLS) + 1, 1)
+                self.assertEqual(offer_cuda is not None, system == 'win32' and cuda == 'runtime'
+                                 and (not gpus or 'nvidia' in gpus))
+                self.assertIsNone(w.model.currentData())
+            download.assert_not_called()
+
+    def test_whisper_cpp_installer_takes_no_arguments_and_rechecks(self):
+        w = self.w
+        (self.root / 'install_whisper_cpp.py').write_text(
+            "import sys; print('{\"percent\":60}', flush=True); sys.exit(int(len(sys.argv)!=1))", encoding='utf8')
+        with patch.object(gui, 'APP', self.root), patch.object(w.dependencies, 'scan') as scan, \
+                patch.object(QMessageBox, 'warning') as warning:
+            w.install_whisper_cpp()
+            warning.assert_not_called()
+            scan.assert_called_once_with()
+
+    @patch.dict(os.environ, SUBMINT_CPU_ONLY='0')
+    def test_ggml_selection_does_not_depend_on_cuda(self):
+        w = self.w
+        w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+        model = self.root / 'custom'
+        model.mkdir()
+        (model / 'ggml-small.bin').write_bytes(b'lmggmock')
+        for system in ('darwin', 'linux', 'win32'):
+            self.platform.platform = system
+            w.dependencies.apply(dict.fromkeys(CHECKS, '') | dict(cuda='no_gpu'))
+            self.assertEqual(w.process.processEnvironment().value('SUBMINT_CPU_ONLY'), '1')
+            w.add_resource(w.model, model)
+            self.assertEqual(w.dependencies.text(), 'Selected tools ready')
+            self.assertFalse(w.process.processEnvironment().contains('SUBMINT_CPU_ONLY'))
+            self.assertEqual(w.options()['model_dir'], str(model))
+            w.dependencies.apply(dict.fromkeys(CHECKS, '') | dict(whisper_cpp='missing'))
+            self.assertEqual(w.dependencies.text(), 'Dependencies · 1 unavailable')
+            with patch.dict(os.environ, SUBMINT_CPU_ONLY='1'):
+                w.dependencies.model_changed()
+                self.assertEqual(w.process.processEnvironment().value('SUBMINT_CPU_ONLY'), '1')
+            w.model.setCurrentIndex(-1)
+            self.assertEqual(w.dependencies.text(), 'Selected tools ready')
 
     def test_ffmpeg_checks_both_commands_but_offers_one_install(self):
         w = self.w
@@ -145,6 +252,7 @@ class DependencyGates(unittest.TestCase):
                     deps.finished(0)
                 self.assertTrue(deps.media_missing())
 
+    @patch.dict(os.environ, SUBMINT_CPU_ONLY='0')
     def test_mkv_and_gpu_are_reenabled_after_recheck(self):
         w = self.w
         i = w.delivery.findData('mkv')

@@ -91,6 +91,24 @@ _DETAILS = (
 )
 
 
+_WHISPER_ERRORS = {
+    'Use a separate folder for each Whisper model.': '每个 Whisper 模型请单独存放在一个目录中。',
+    'Incomplete whisper.cpp model': 'whisper.cpp 模型文件不完整。',
+    'Invalid whisper.cpp GGML model': '无效的 whisper.cpp GGML 模型。',
+    'whisper-cli not found': '找不到 whisper-cli。请在「环境检测」中查看安装方式，或选择 CTranslate2 模型。',
+    'Cannot start whisper-cli': '无法启动 whisper-cli。',
+    'whisper-cli timed out': 'whisper-cli 运行超时。',
+    'Invalid whisper-cli JSON output': 'whisper-cli 返回的 JSON 无效。',
+    'Invalid whisper.cpp audio': 'whisper.cpp 输入音频无效。',
+}
+
+
+def chinese_message(text: str) -> str:
+    if match := re.fullmatch(r'whisper-cli failed \(exit (-?\d+)\)', text):
+        return f'whisper-cli 运行失败，退出码 {match[1]}'
+    return _WHISPER_ERRORS.get(text, text)
+
+
 def english_message(text: str) -> str:
     """Translate protocol fields without replacing words inside paths or diagnostics."""
     if text in _MESSAGES:
@@ -130,8 +148,8 @@ LABELS = {
     '字幕样式': 'Style', '源语言': 'Source', '字幕内容': 'Subtitles', '字幕格式': 'Format',
     '输出方式': 'Output', '识别模型': 'Speech model', '导入模型…': 'Import model…',
     '下载模型': 'Download model', '领域库': 'Glossary', '导入领域库…': 'Import glossary…',
-    '选择本机 CTranslate2 Whisper 模型文件夹，只保存路径，不复制文件。':
-        'Choose a local CTranslate2 Whisper folder. Only the path is saved.',
+    '选择 CTranslate2 模型目录或包含一个 ggml-*.bin 的 whisper.cpp 模型目录。只记录路径。':
+        'Choose a CTranslate2 folder or a whisper.cpp folder with one ggml-*.bin file. Only the path is saved.',
     '选择本机领域库 JSON，只保存路径，不复制文件。': 'Choose a local glossary JSON. Only the path is saved.',
     '保存到': 'Save to', '选择目录…': 'Browse…', '主字体': 'Main font', '第二行字体': 'Second line font',
     '字号': 'Size', '位置': 'Position', '上下边距': 'Vertical margin',

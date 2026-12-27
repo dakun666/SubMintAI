@@ -20,7 +20,7 @@ from subtitle_library import load_library, validate_model
 from subtitle_paths import DEFAULT_FONT, MODEL
 from runtime_install import InstallError, install_runtime
 from process_control import new_worker, stop_worker, taskkill_command, terminate_tree
-from subtitle_messages import LABELS, english_message
+from subtitle_messages import LABELS, chinese_message, english_message
 from ai_cli import MODELS as AI_MODELS, PROVIDERS, model_id
 from dependency_ui import Dependencies
 from download_model import MODELS, download_folder
@@ -161,14 +161,21 @@ class SubtitleWindow(QWidget):
         row(options, QLabel('源语言'), self.source_language, QLabel('字幕内容'), self.language,
             QLabel('字幕格式'), self.format, QLabel('输出方式'), self.delivery, self.toggle, None)
         import_model = button('导入模型…', self.choose_model)
-        import_model.setToolTip('选择本机 CTranslate2 Whisper 模型文件夹，只保存路径，不复制文件。')
+        import_model.setToolTip('选择 CTranslate2 模型目录或包含一个 ggml-*.bin 的 whisper.cpp 模型目录。只记录路径。')
         import_library = button('导入领域库…', self.choose_library)
         import_library.setToolTip('选择本机领域库 JSON，只保存路径，不复制文件。')
         download = QPushButton('下载模型')
         menu = QMenu(download)
-        for name in MODELS:
-            menu.addAction(name, lambda checked=False, size=name: self.download_model(size))
+        self.model_groups = {}
+        for ggml, backend in ((False, 'faster-whisper · CTranslate2'), (True, 'whisper.cpp · GGML')):
+            section = menu.addSection(backend)
+            section.setData(backend)
+            self.model_groups[ggml] = section
+            for name in MODELS:
+                if name.startswith('ggml-') == ggml:
+                    menu.addAction(name, lambda checked=False, size=name: self.download_model(size))
         download.setMenu(menu)
+        self.model_download = download
         row(options, QLabel('识别模型'), self.model, download, import_model, QLabel('领域库'), self.scene, import_library, None)
         self.ai_cli = choice(PROVIDERS, prefs.get('ai_cli'))
         self.ai_model = QComboBox()
@@ -296,6 +303,8 @@ class SubtitleWindow(QWidget):
         env.insert('PYTHONIOENCODING', 'utf-8')
         env.insert('PYTHONUTF8', '1')
         self.process.setProcessEnvironment(env)
+        self.model.currentIndexChanged.connect(self.dependencies.model_changed)
+        self.dependencies.model_changed()
         self.process.setProcessChannelMode(QProcess.MergedChannels)
         self.process.readyReadStandardOutput.connect(self.read)
         self.process.started.connect(self.stop_tree)
@@ -334,7 +343,7 @@ class SubtitleWindow(QWidget):
         return en if self.english_ui else zh
 
     def message(self, text):
-        return english_message(text) if self.english_ui else text
+        return english_message(text) if self.english_ui else chinese_message(text)
 
     def change_language(self, save=True):
         lang = self.ui_language.currentData()
@@ -347,7 +356,6 @@ class SubtitleWindow(QWidget):
                 if unavailable:
                     combo.setItemText(index, self.t('不可用 · ', 'Unavailable · ') + unavailable)
         self.show_ai_hint()
-        self.model.setPlaceholderText(self.t('未选择模型', 'No model selected'))
         self.output.setPlaceholderText(self.t('跟随每个视频保存，留空恢复默认', 'Leave blank to save next to each video'))
         self.queue.setHeaderLabels(self.t(['视频 / 处理步骤', '状态', '本次耗时', '详情 / 结果', '进度'],
                                           ['Video / Step', 'Status', 'Elapsed', 'Details / Output', 'Progress']))
@@ -363,6 +371,22 @@ class SubtitleWindow(QWidget):
             if self.items():
                 self.show_detail(self.queue.currentItem() or self.queue.topLevelItem(0))
             self.save()
+
+    def show_model_hints(self, gpus):
+        standard = 'NVIDIA' if 'nvidia' in gpus else ''
+        ggml = 'Apple Metal' if 'apple' in gpus else 'AMD Vulkan' if 'amd' in gpus else ''
+        for cpp, family in ((False, standard), (True, ggml)):
+            section = self.model_groups[cpp]
+            tag = self.t(f' · {family} 推荐', f' · Recommended for {family}') if family else ''
+            section.setText(section.data() + tag)
+        if standard or ggml:
+            model = 'small' if standard else 'ggml-small'
+            self.model.setPlaceholderText(self.t(f'推荐 {model}', f'Try {model}'))
+        else:
+            self.model.setPlaceholderText(self.t('未选择模型', 'No model selected'))
+        self.model_download.setToolTip(self.t(
+            '普通型号使用 faster-whisper，ggml- 型号使用 whisper.cpp。可在「环境检测」查看安装引导。',
+            'Standard models use faster-whisper. Models starting with ggml- use whisper.cpp. See Dependencies for setup.'))
 
     def items(self):
         return [self.queue.topLevelItem(i) for i in range(self.queue.topLevelItemCount())]
@@ -545,7 +569,7 @@ class SubtitleWindow(QWidget):
             self.detail.setText(self.t(f'已选用 {label} · {path}', f'Selected {label} · {path}'))
             self.save()
 
-    def run_download(self, label, script, argument, progress=False):
+    def run_download(self, label, script, argument=None, progress=False):
         initial = label if progress else label + '\n' + self.t('正在获取文件信息…', 'Getting file sizes…')
         dialog = QProgressDialog(initial, self.t('取消', 'Cancel'), 0, 100 if progress else 0, self)
         dialog.setWindowTitle('SubMintAI')
@@ -576,7 +600,10 @@ class SubtitleWindow(QWidget):
         worker.readyReadStandardOutput.connect(update)
         worker.finished.connect(lambda code, status: dialog.done(1 if code == 0 and status == QProcess.NormalExit else 2))
         worker.errorOccurred.connect(lambda _: dialog.done(2))
-        worker.start(str(PYTHON), [str(APP / script), str(argument)])
+        args = [str(APP / script)]
+        if argument is not None:
+            args.append(str(argument))
+        worker.start(str(PYTHON), args)
         result = dialog.exec()
         stop_worker(worker)
         dialog.deleteLater()
@@ -596,6 +623,18 @@ class SubtitleWindow(QWidget):
             return
         label = self.t('正在下载并校验 FFmpeg…', 'Downloading and verifying FFmpeg…')
         self.install_runtime('ffmpeg', 'FFmpeg', label)
+
+    def install_whisper_cpp(self):
+        if self.current:
+            return
+        label = self.t('正在下载并编译 whisper.cpp…', 'Downloading and building whisper.cpp…')
+        result = self.run_download(label, 'install_whisper_cpp.py', progress=True)
+        if result == 1:
+            self.dependencies.scan()
+        elif result == 2:
+            QMessageBox.warning(self, 'whisper.cpp', self.t(
+                '安装失败。请检查网络、构建工具和磁盘空间，或手动安装 whisper-cli 后重新检测。',
+                'Installation failed. Check the network, build tools and free space, or install whisper-cli manually and recheck.'))
 
     def download_cuda(self):
         if self.current or self.dependencies.results.get('cuda') != 'runtime':
@@ -623,7 +662,7 @@ class SubtitleWindow(QWidget):
             self.dependencies.scan()
 
     def choose_model(self):
-        folder = QFileDialog.getExistingDirectory(self, self.t('选择本机 CTranslate2 Whisper 模型文件夹', 'Choose a local CTranslate2 Whisper model folder'))
+        folder = QFileDialog.getExistingDirectory(self, self.t('选择 CTranslate2 或 whisper.cpp 模型目录', 'Choose a CTranslate2 or whisper.cpp model folder'))
         if folder:
             self.add_resource(self.model, Path(folder))
 
