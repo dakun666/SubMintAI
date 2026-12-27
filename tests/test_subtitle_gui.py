@@ -215,6 +215,31 @@ class QueueTests(unittest.TestCase):
         w.stop()
         w.finished(1, gui.QProcess.CrashExit)
 
+    def test_install_cli_and_skill(self):
+        w = self.window
+        button = w.cli_install
+        self.assertTrue(button.isVisible())
+        self.assertEqual(button.text(), '安装 CLI + Skill')
+        with patch.object(w.cli_worker, 'start') as start, \
+             patch.object(w.cli_worker, 'readAllStandardOutput') as output, \
+             patch.object(gui.QMessageBox, 'information') as info, patch.object(gui.QMessageBox, 'warning') as warn:
+            button.click()
+            self.assertEqual(start.call_args.args[1][-5:], ['skill','install','--with-cli','--agent','codex'])
+            self.assertFalse(button.isEnabled())
+            output.return_value = b'{"path":"SKILL.md","cli":"submint"}'
+            w.cli_finished(0)
+            self.assertIn('submint --version', info.call_args.args[2])
+            self.assertTrue(button.isEnabled())
+            w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
+            self.assertEqual(button.text(), 'Install CLI + Skill')
+            button.menu().actions()[1].trigger()
+            self.assertEqual(start.call_args.args[1][-1], 'claude')
+            output.return_value = b'{"error":"conflict"}'
+            w.cli_finished(1)
+            self.assertEqual(warn.call_args.args[2], 'conflict')
+            self.assertTrue(button.isEnabled())
+        self.worker.assert_not_called()
+
     def test_language_switch(self):
         w = self.window
         self.assertEqual('auto', w.ui_language.currentData())
@@ -265,7 +290,7 @@ class QueueTests(unittest.TestCase):
             script = self.root/'download_model.py'
             script.write_text('import sys; sys.exit(0 if sys.argv[1] == "small" else 1)', encoding='utf8')
             with patch.object(gui, 'APP', self.root), patch.object(gui.QMessageBox, 'warning') as warning:
-                menu = w.findChild(gui.QMenu)
+                menu = w.model_download.menu()
                 action = next(a for a in menu.actions() if a.text() == 'small')
                 action.trigger()
                 warning.assert_not_called()

@@ -2,13 +2,15 @@
 import argparse
 import json
 import os
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
 from pathlib import Path
 
 import cli_queue as queue
-from ai_cli import MODELS as SUGGESTIONS, PROVIDERS, model_id
+from ai_cli import MODELS as SUGGESTIONS, PROVIDERS
 from dependency_check import check
 from download_model import MODELS, download, download_folder
 from fast_subtitles import add_options
@@ -67,13 +69,12 @@ def parser():
     gui.add_argument('--ui-language', choices=('auto','zh','en'))
     gui.add_argument('paths', nargs='*')
     commands.add_parser('open-output', help='Open an existing output folder').add_argument('folder', type=Path)
-    agent = commands.add_parser('mcp', help='Serve a local agent over MCP stdio')
-    agent.add_argument('--root', type=Path, required=True, help='Allowed media directory')
-    agent.add_argument('--model-dir', type=Path)
-    agent.add_argument('--library', type=Path)
-    agent.add_argument('--allow-translation', action='store_true', help='Allow sending subtitles to the AI CLI')
-    agent.add_argument('--ai-cli', choices=PROVIDERS, default='codex')
-    agent.add_argument('--ai-model', type=model_id, default='')
+    skill = commands.add_parser('skill', help='Set up the SubMintAI agent skill')
+    install = skill.add_subparsers(required=True).add_parser('install')
+    install.add_argument('--with-cli', action='store_true', help='Also put submint on the current user PATH')
+    target = install.add_mutually_exclusive_group()
+    target.add_argument('--agent', choices=('codex', 'claude'), default='codex', help='Default: codex')
+    target.add_argument('--dir', type=Path, help='Custom skills parent directory')
     return cli
 
 
@@ -120,13 +121,69 @@ def make_jobs(args):
     return queue.plan(args.inputs, options)
 
 
+def install_skill(agent, directory, with_cli=False):
+    if directory is None:
+        directory = Path.home() / ('.claude' if agent == 'claude' else '.agents') / 'skills'
+    folder = directory.expanduser().resolve() / 'submint'
+    if folder.is_symlink():
+        raise ValueError('Refusing to install into a linked skill folder.')
+    destination = folder / 'SKILL.md'
+    script = Path(__file__).resolve()
+    template = script.parents[1] / 'skills' / 'submint' / 'SKILL.md'
+    # Keep the venv interpreter path, even when it is a symlink to system Python.
+    prefix = [sys.executable, '-X', 'utf8', str(script)]
+    content = template.read_text('utf8').replace('["submint"]', json.dumps(prefix, ensure_ascii=False), 1)
+    files = {destination: content}
+    result = dict(path=str(destination))
+    if with_cli:
+        if os.name == 'nt':
+            from windows_cli_path import ensure_user_path
+            env = script.parents[1] / '.submint'
+            if not (env / 'Scripts/python.exe').is_file():
+                raise ValueError('Run install.cmd to install the local Python environment first.')
+            # Expose only submint, never shadow the user's python or pip.
+            launcher = env / 'commands/submint.cmd'
+            files[launcher] = r'@"%~dp0..\Scripts\python.exe" -X utf8 "%~dp0..\..\app\submint.py" %*' + '\n'
+        else:
+            from unix_cli_path import ensure_user_path
+            launcher = Path.home() / '.local/bin/submint'
+            files[launcher] = '#!/bin/sh\nexec ' + shlex.join(prefix) + ' "$@"\n'
+        found = shutil.which('submint')
+        if found and Path(found).absolute() not in (launcher, Path(sys.executable).parent / launcher.name):
+            raise ValueError(f'Another submint command is already on PATH: {found}')
+        result['cli'] = str(launcher)
+
+    # Check both targets before writing either. Never replace a customized skill or launcher.
+    missing = []
+    for path, body in files.items():
+        if path.is_symlink() or (path.exists() and (not path.is_file() or path.read_text('utf8') != body)):
+            raise ValueError(f'File already exists at {path}. No files overwritten.')
+        if not path.exists():
+            missing.append(path)
+    created = []
+    try:
+        for path in missing:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('x', encoding='utf8', newline=None if path.suffix == '.cmd' else '\n') as stream:
+                created.append(path)
+                stream.write(files[path])
+        if with_cli:
+            if os.name != 'nt':
+                launcher.chmod(launcher.stat().st_mode | 0o100)
+            result['path_changed'] = ensure_user_path(launcher.parent)
+    except Exception:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
+    return result
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     command = args.command
-    if command == 'mcp':
-        from agent_server import serve
-        sys.stdin.reconfigure(encoding='utf8')
-        return serve(args, VERSION, emit)
+    if command == 'skill':
+        emit(install_skill(args.agent, args.dir, args.with_cli))
+        return 0
     if command == 'gui':
         try:
             from subtitle_gui import main as gui

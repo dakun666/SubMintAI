@@ -111,7 +111,7 @@ jobs:
           $installer = Start-Process -FilePath ".\dist\SubMintAI-0.1.0-windows-x64.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$pwd\installed`" /LOG=setup.log" -PassThru -Wait
           if ($installer.ExitCode) { Get-Content setup.log -Tail 35; exit $installer.ExitCode }
           if ((.\installed\.submint\Scripts\submint.cmd --version) -ne "submint $($env:TAG.Substring(1))") { throw "Launcher failed" }
-      - name: Run offline installer, CLI, GPU and MCP tests
+      - name: Run offline installer, CLI, GPU and Skill tests
         run: |
           py=.submint/bin/python
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -120,7 +120,10 @@ jobs:
             test "$(installed/.submint/bin/submint --version)" = "submint ${TAG#v}"
           fi
           echo "SUBMINT_PYTHON=$py" >> "$GITHUB_ENV"
-          "installed/$py" -m unittest tests.test_install tests.test_package_release tests.test_cli tests.test_mcp tests.test_gpu_info tests.test_ggml tests.test_whisper_cpp tests.test_install_whisper_cpp tests.test_subtitle_inputs tests.test_fast_subtitles.FastSubtitles.test_language_extension_isolates_terms_phrases_and_cache
+          "installed/$py" installed/app/submint.py skill install --dir "$RUNNER_TEMP/skills"
+          test -s "$RUNNER_TEMP/skills/submint/SKILL.md"
+          "installed/$py" -m unittest tests.test_windows_cli_path tests.test_unix_cli_path tests.test_subtitle_gui.QueueTests.test_install_cli_and_skill
+          "installed/$py" -m unittest tests.test_install tests.test_package_release tests.test_cli tests.test_gpu_info tests.test_ggml tests.test_whisper_cpp tests.test_install_whisper_cpp tests.test_subtitle_inputs tests.test_fast_subtitles.FastSubtitles.test_language_extension_isolates_terms_phrases_and_cache
       - name: Open the desktop window offscreen
         working-directory: installed
         run: |

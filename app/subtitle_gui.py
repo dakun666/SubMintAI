@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFontComboBox, QGridLayout, QHBoxLayout,
     QHeaderView, QMenu, QProgressDialog, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
-    QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QSpinBox, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from subtitle_inputs import FORMATS, LANGUAGES, LANGUAGE_NAMES, videos
@@ -98,13 +98,13 @@ class SubtitleWindow(QWidget):
             QWidget#window { background: #f4f6f9; }
             QLabel { color: #23334b; }
             QLabel#hint { color: #56667b; }
-            QPushButton, QComboBox, QLineEdit, QSpinBox {
+            QPushButton, QToolButton, QComboBox, QLineEdit, QSpinBox {
                 color: #203149; border: 1px solid #cbd3df; background: white;
                 border-radius: 5px; padding: 6px 10px; }
             QComboBox, QSpinBox { padding-right: 22px; }
             QPushButton:disabled, QComboBox:disabled, QLineEdit:disabled, QSpinBox:disabled {
                 color: #76849a; background: #e9edf3; }
-            QPushButton:hover:enabled, QPushButton:checked { background: #e0f3ed; border-color: #238165; }
+            QPushButton:hover:enabled, QPushButton:checked, QToolButton:hover { background: #e0f3ed; border-color: #238165; }
             QPushButton:focus, QComboBox:focus, QLineEdit:focus, QSpinBox:focus { border-color: #168764; }
             QPushButton#start, QPushButton#add { font-weight: bold; }
             QPushButton#start { min-width: 104px; padding: 9px 16px; }
@@ -125,7 +125,17 @@ class SubtitleWindow(QWidget):
         title = QLabel('SubMintAI')
         title.setFont(QFont(family, 16, QFont.Bold))
         self.dependencies = Dependencies(self, PYTHON)
-        row(layout, title, None, self.dependencies, QLabel('界面语言'), self.ui_language)
+        self.cli_install = QToolButton()
+        self.cli_install.setPopupMode(QToolButton.MenuButtonPopup)
+        menu = QMenu(self.cli_install)
+        menu.addAction('Codex', lambda: self.install_cli('codex'))
+        menu.addAction('Claude Code', lambda: self.install_cli('claude'))
+        self.cli_install.setMenu(menu)
+        self.cli_install.clicked.connect(lambda: self.install_cli('codex'))
+        self.cli_worker = new_worker(self)
+        self.cli_worker.finished.connect(self.cli_finished)
+        self.cli_worker.errorOccurred.connect(self.cli_error)
+        row(layout, title, None, self.cli_install, self.dependencies, QLabel('界面语言'), self.ui_language)
         self.controls = QWidget()
         options = QVBoxLayout(self.controls)
         options.setContentsMargins(0, 0, 0, 0)
@@ -351,6 +361,10 @@ class SubtitleWindow(QWidget):
     def change_language(self, save=True):
         lang = self.ui_language.currentData()
         self.english_ui = (system_language() if lang == 'auto' else lang) == 'en'
+        self.cli_install.setText(self.t('安装 CLI + Skill', 'Install CLI + Skill'))
+        self.cli_install.setToolTip(self.t(
+            '为当前用户安装 submint 命令和 Codex Skill。点箭头可选择 Claude Code。',
+            'Install submint on your user PATH and add the Codex Skill. Use the arrow for Claude Code.'))
         for setter, text in self.labels:
             setter(self.t(text, LABELS[text]))
         for combo in (self.model, self.scene):
@@ -375,6 +389,32 @@ class SubtitleWindow(QWidget):
             if self.items():
                 self.show_detail(self.queue.currentItem() or self.queue.topLevelItem(0))
             self.save()
+
+    def install_cli(self, agent):
+        self.cli_install.setEnabled(False)
+        self.cli_worker.start(str(PYTHON), ['-X', 'utf8', str(APP / 'submint.py'),
+                                            'skill', 'install', '--with-cli', '--agent', agent])
+
+    def cli_error(self, error):
+        if error == QProcess.FailedToStart:
+            self.cli_finished(-1)
+
+    def cli_finished(self, code, *_):
+        self.cli_install.setEnabled(True)
+        raw = bytes(self.cli_worker.readAllStandardOutput())
+        try:
+            result = json.loads(raw)
+            if code:
+                raise ValueError(result['error'])
+            paths = f"CLI  {result['cli']}\nSkill  {result['path']}"
+        except (ValueError, KeyError, TypeError) as exc:
+            detail = bytes(self.cli_worker.readAllStandardError()).decode('utf8', 'replace').strip()
+            QMessageBox.warning(self, self.t('安装失败', 'Installation failed'),
+                                detail or (str(exc) if raw else self.cli_worker.errorString()))
+            return
+        QMessageBox.information(self, self.t('安装完成', 'Installation complete'), paths + '\n\n' + self.t(
+            '重启终端后运行 submint --version。重新打开智能体以加载 Skill。',
+            'Restart your terminal and run submint --version. Reopen your agent to load the Skill.'))
 
     def show_model_hints(self, gpus):
         standard = 'NVIDIA' if 'nvidia' in gpus else ''
@@ -1039,6 +1079,9 @@ class SubtitleWindow(QWidget):
             self.refresh()
 
     def closeEvent(self, event):
+        if self.cli_worker.state() != QProcess.NotRunning:
+            event.ignore()
+            return
         if self.current:
             event.ignore()
             if self.stopping or QMessageBox.question(self, self.t('正在处理', 'Processing'), self.t('停止并保留队列后关闭？', 'Stop processing, save the queue and close?')) != QMessageBox.Yes:

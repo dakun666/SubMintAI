@@ -43,6 +43,69 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(self.cli(*opts)['stage'], '已跳过')
         self.assertIn('error', self.cli(*opts, '--source-subtitles', 'sample.srt', code=1))
 
+    def test_skill_install_and_export(self):
+        shutil.copytree(Path(__file__).resolve().parents[1]/'skills', self.root/'skills')
+        self.env.update(HOME=str(self.root), USERPROFILE=str(self.root))
+        for options, directory in [((), '.agents/skills'), (('--agent', 'claude'), '.claude/skills'),
+                                   (('--dir', 'custom 目录'), 'custom 目录')]:
+            result = self.cli('skill', 'install', *options)
+            skill = self.root/directory/'submint/SKILL.md'
+            self.assertEqual(Path(result['path']), skill.resolve())
+            self.assertEqual(result, self.cli('skill', 'install', *options))
+        prefix = json.loads(skill.read_text('utf8').split('```json')[1].split('```')[0])
+        output = subprocess.check_output([*prefix, 'run', self.media/'a clip.mp4', '--source-subtitles',
+                                          self.source, '--format', 'srt'], cwd=self.media, env=self.env,
+                                         encoding='utf8', timeout=30)
+        self.assertIn('Hello', Path(json.loads(output.splitlines()[-1])['output']).read_text('utf8'))
+        skill.write_text('custom', encoding='utf8')
+        self.assertIn('error', self.cli('skill', 'install', *options, code=1))
+        self.assertEqual(skill.read_text('utf8'), 'custom')
+
+    def test_media_root_checks_implicit_sidecar(self):
+        self.env['SUBMINT_MEDIA_ROOT'] = str(self.media)
+        try:
+            (self.media/'a clip.en.srt').symlink_to(self.source)
+        except OSError:
+            self.skipTest('Cannot create a symlink')
+        result = self.cli('run', 'media/a clip.mp4', code=1)
+        self.assertIn('outside', result['message'])
+
+    def test_combined_install_and_rollback(self):
+        shutil.copytree(Path(__file__).resolve().parents[1]/'skills', self.root/'skills')
+        home = self.root/'home with spaces'
+        self.env.update(HOME=str(home), USERPROFILE=str(home), PATH=str(self.root))
+        # Substitute the platform helper inside this disposable copy. Never edit the host PATH.
+        if os.name == 'nt':
+            python = self.root/'.submint/Scripts/python.exe'
+            python.parent.mkdir(parents=True)
+            python.touch()
+        module = 'windows_cli_path' if os.name == 'nt' else 'unix_cli_path'
+        (self.app/(module+'.py')).write_text(
+            "def ensure_user_path(directory):\n"
+            "    if not (directory/'ok').exists(): raise OSError('simulated failure')\n"
+            "    return True\n", encoding='utf8')
+        args = ('skill', 'install', '--with-cli', '--agent', 'claude')
+        launcher = (self.root/'.submint/commands/submint.cmd' if os.name == 'nt'
+                    else home/'.local/bin/submint')
+        skill = home/'.claude/skills/submint/SKILL.md'
+        self.assertIn('simulated failure', self.cli(*args, code=1)['error'])
+        self.assertFalse(launcher.exists())
+        self.assertFalse(skill.exists())
+        (launcher.parent/'ok').touch()
+        result = self.cli(*args)
+        self.assertEqual(Path(result['cli']), launcher)
+        self.assertEqual(Path(result['path']), skill.resolve())
+        self.assertEqual(result, self.cli(*args))
+        launcher.write_text('custom command', encoding='utf8')
+        self.assertIn('error', self.cli('skill', 'install', '--with-cli', code=1))
+        self.assertFalse((home/'.agents/skills/submint/SKILL.md').exists())
+        self.assertEqual(launcher.read_text('utf8'), 'custom command')
+        launcher.unlink()
+        self.cli(*args)
+        if os.name != 'nt':
+            version = subprocess.check_output([launcher, '--version'], cwd=self.media, env=self.env)
+            self.assertTrue(version.startswith(b'submint '))
+
     def test_queue_edit_failure_and_restart(self):
         self.cli('queue','add','media','--font-size','36','--margin','20','--position','top-left')
         self.assertEqual(len(self.cli('queue','add','media')['jobs']), 2)

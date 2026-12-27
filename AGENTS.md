@@ -14,7 +14,7 @@
 | --- | --- |
 | `app/subtitle_gui.py` | 队列、任务恢复、参数选择、子进程和进度展示。耗时任务留在工作进程。 |
 | `app/submint.py`、`app/cli_queue.py` | 用户命令、资源注册、批处理和独立的持久队列。 |
-| `app/agent_server.py` | MCP 标准输入输出服务。限制素材目录，默认禁用外部翻译。 |
+| `skills/submint/SKILL.md` | Agent 直接调用 CLI 的操作说明。修改命令时同步更新 Skill 和安装测试。 |
 | `app/fast_subtitles.py` | 命令行、字幕来源、并行翻译、自动校对、缓存和成品写入。 |
 | `app/fast_asr.py` | 提取音频、分段识别、断点、补查语音空档及断句。 |
 | `app/subtitle_library.py`、`libraries/` | 校验模型和领域库。通用模式不引入特定场景的词表。 |

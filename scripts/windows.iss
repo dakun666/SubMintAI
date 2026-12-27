@@ -93,6 +93,7 @@ en.Retry=Check your connection and free disk space, then run Setup again. To see
 zh.Retry=请检查网络连接和磁盘空间，然后重新运行安装程序。如需查看详细错误，请运行安装目录中的 install.cmd。
 
 [Files]
+Source: "{#SourceDir}\skills\submint\SKILL.md"; DestDir: "{app}\skills\submint"; Flags: ignoreversion
 Source: "{#SourceDir}\app\*.py"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "{#SourceDir}\app\SubMintAI.ico"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "{#SourceDir}\app\subtitle_policy.toml"; DestDir: "{app}\app"; Flags: ignoreversion
