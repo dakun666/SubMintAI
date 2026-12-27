@@ -1,0 +1,659 @@
+"""Desktop queue for ASS and SRT subtitle exports."""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFileDialog, QFontComboBox, QGridLayout, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
+    QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+)
+
+from subtitle_timing import clock_text
+from runtime_io import atomic_json
+from subtitle_library import load_library, validate_model
+from subtitle_paths import MODEL
+
+APP = Path(__file__).resolve().parent
+STATE = APP.parent / 'control/subtitle-queue.json'
+PYTHON = Path(sys.executable).with_name('python.exe')
+if not PYTHON.is_file():
+    PYTHON = Path(sys.executable)
+FORMATS = ('.mp4', '.mkv', '.mov', '.avi', '.webm', '.m4v', '.ts', '.m2ts')
+LANGUAGES = {'en': '英语', 'ja': '日语', 'ko': '韩语', 'fr': '法语', 'de': '德语', 'es': '西班牙语', 'zh': '中文'}
+EXPORTS = tuple(f'.{prefix}{lang}.{ext}.mkv' for lang in (*LANGUAGES, 'orig')
+                for prefix in ('', 'zh-') for ext in ('ass', 'srt'))
+ROLE = Qt.ItemDataRole.UserRole
+
+
+def preferences(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def videos(paths):
+    for path in map(Path, paths):
+        folder = path.is_dir()
+        files = sorted(path.rglob('*')) if folder else [path]
+        for file in files:
+            if folder and file.name.lower().endswith(EXPORTS):
+                continue
+            if file.suffix.lower() in FORMATS and file.is_file():
+                yield file.resolve()
+
+
+def button(label, action):
+    widget = QPushButton(label)
+    widget.clicked.connect(action)
+    return widget
+
+
+def choice(options, saved):
+    combo = QComboBox()
+    for value, label in options.items():
+        combo.addItem(label, value)
+    combo.setCurrentIndex(max(0, combo.findData(saved)))
+    return combo
+
+
+def row(layout, *widgets):
+    line = QHBoxLayout()
+    for widget in widgets:
+        if widget is None:
+            line.addStretch()
+        else:
+            line.addWidget(widget)
+    layout.addLayout(line)
+
+
+class SubtitleWindow(QWidget):
+    def __init__(self, state=STATE):
+        super().__init__()
+        self.state = state
+        prefs = preferences(state)
+        self.current = None
+        self.stopping = False
+        self.closing = False
+        self.setWindowTitle('SubMintAI')
+        if 'Microsoft YaHei' not in QFontDatabase.families() and os.environ.get('SystemRoot'):
+            QFontDatabase.addApplicationFont(str(Path(os.environ['SystemRoot']) / 'Fonts/msyh.ttc'))
+        self.setFont(QFont('Microsoft YaHei', 10))
+        self.resize(1000, 700)
+        self.setAcceptDrops(True)
+        self.setStyleSheet("""
+            QWidget#window { background: #f4f6f9; }
+            QLabel { color: #23334b; }
+            QLabel#hint { color: #56667b; }
+            QPushButton, QComboBox, QLineEdit, QSpinBox {
+                color: #203149; border: 1px solid #cbd3df; background: white;
+                border-radius: 5px; padding: 6px 10px; }
+            QComboBox, QSpinBox { padding-right: 22px; }
+            QPushButton:disabled, QComboBox:disabled, QLineEdit:disabled, QSpinBox:disabled {
+                color: #76849a; background: #e9edf3; }
+            QPushButton:hover:enabled, QPushButton:checked { background: #e0f3ed; border-color: #238165; }
+            QPushButton:focus, QComboBox:focus, QLineEdit:focus, QSpinBox:focus { border-color: #168764; }
+            QPushButton#start, QPushButton#add { font-weight: bold; }
+            QPushButton#start { min-width: 104px; padding: 9px 16px; }
+            QPushButton#start:enabled, QPushButton#add:enabled { background: #14644f; color: white; border-color: #14644f; }
+            QPushButton#start:hover:enabled, QPushButton#add:hover:enabled { background: #0b503d; }
+            QTreeWidget { background: white; alternate-background-color: #f7f9fc; color: #203149;
+                border: 1px solid #d6dee9; selection-background-color: #d8f0e8; selection-color: #124936; }
+            QTreeWidget::item { padding: 8px 5px; }
+            QHeaderView::section { background: #e6ebf2; color: #42526a; padding: 7px 5px; border: none; }
+            QProgressBar { border: 1px solid #cbd3df; background: white; color: #18362c;
+                border-radius: 4px; text-align: center; min-height: 18px; }
+            QProgressBar::chunk { background: #83d7b7; }
+        """)
+        self.setObjectName('window')
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(12)
+        title = QLabel('SubMintAI')
+        title.setFont(QFont('Microsoft YaHei', 16, QFont.Bold))
+        self.mode_hint = QLabel()
+        self.mode_hint.setObjectName('hint')
+        row(layout, title, self.mode_hint, None)
+        self.controls = QWidget()
+        options = QVBoxLayout(self.controls)
+        options.setContentsMargins(0, 0, 0, 0)
+        self.source_language = choice({'auto': '自动识别', **LANGUAGES}, prefs.get('source_language'))
+        self.model = choice({'': '默认模型'}, '')
+        self.model.setItemData(0, str(MODEL), Qt.ToolTipRole)
+        self.scene = choice({'general': '通用', 'f1': '内置 F1'}, prefs.get('scene'))
+        for combo, history, selected in [(self.model, 'models', 'model_dir'), (self.scene, 'libraries', 'library')]:
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(15)
+            paths = prefs.get(history, [])
+            if isinstance(paths, list):
+                for name in paths:
+                    if isinstance(name, str) and Path(name).is_absolute():
+                        self.add_resource(combo, Path(name), restoring=True)
+            if prefs.get(selected):
+                combo.setCurrentIndex(max(0, combo.findData(prefs[selected])))
+            combo.currentIndexChanged.connect(lambda index, box=combo: box.setToolTip(box.itemData(index, Qt.ToolTipRole) or ''))
+            combo.setToolTip(combo.currentData(Qt.ToolTipRole) or '')
+        self.language = choice({'zh': '简体中文', 'bilingual': '中文 + 原文', 'en': '仅原文'}, prefs.get('language'))
+        self.format = choice({'ass': 'ASS', 'srt': 'SRT'}, prefs.get('format'))
+        self.delivery = choice({'standalone': '外挂字幕文件', 'mkv': '内挂至新 MKV'}, prefs.get('delivery'))
+        self.toggle = QPushButton('字幕样式')
+        self.toggle.setCheckable(True)
+        self.output = QLineEdit()
+        self.output.setPlaceholderText('跟随每个视频保存，留空恢复默认')
+        self.output.setClearButtonEnabled(True)
+        if isinstance(prefs.get('directory'), str):
+            self.output.setText(prefs['directory'])
+        row(options, QLabel('源语言'), self.source_language, QLabel('字幕内容'), self.language,
+            QLabel('字幕格式'), self.format, QLabel('输出方式'), self.delivery, self.toggle, None)
+        import_model = button('导入模型…', self.choose_model)
+        import_model.setToolTip('选择本机 CTranslate2 Whisper 模型文件夹，只保存路径，不复制文件。')
+        import_library = button('导入领域库…', self.choose_library)
+        import_library.setToolTip('选择本机领域库 JSON，只保存路径，不复制文件。')
+        row(options, QLabel('识别模型'), self.model, import_model, QLabel('领域库'), self.scene, import_library, None)
+        row(options, QLabel('保存到'), self.output, button('选择目录…', self.choose_output))
+
+        self.panel = QWidget()
+        grid = QGridLayout(self.panel)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(4, 1)
+        grid.setContentsMargins(0, 0, 0, 0)
+        self.fields = {}
+        self.secondary = []
+        for i, (name, label, size) in enumerate([('font', '主字体', 48), ('en_font', '双语原文字体', 32)]):
+            font = QFontComboBox()
+            family = prefs.get(name)
+            font.setCurrentFont(QFont(family if isinstance(family, str) else 'Microsoft YaHei'))
+            spin = QSpinBox()
+            spin.setRange(1, 300)
+            value = prefs.get(name + '_size')
+            spin.setValue(value if type(value) is int and 1 <= value <= 300 else size)
+            self.fields[name] = font
+            self.fields[name + '_size'] = spin
+            widgets = [QLabel(label), font, QLabel('字号'), spin]
+            for j, widget in enumerate(widgets):
+                grid.addWidget(widget, i, j)
+            if i:
+                self.secondary = widgets
+        position = QComboBox()
+        for y, v in [('底部', 'bottom'), ('中部', 'middle'), ('顶部', 'top')]:
+            for x, h in [('居中', 'center'), ('靠左', 'left'), ('靠右', 'right')]:
+                position.addItem(y + x, v + '-' + h)
+        position.setCurrentIndex(max(0, position.findData(prefs.get('position'))))
+        self.fields['position'] = position
+        margin = QSpinBox()
+        margin.setRange(0, 500)
+        value = prefs.get('margin')
+        margin.setValue(value if type(value) is int and 0 <= value <= 500 else 40)
+        self.fields['margin'] = margin
+        for j, widget in enumerate([QLabel('位置'), position, QLabel('上下边距'), margin]):
+            grid.addWidget(widget, 2, j)
+        options.addWidget(self.panel)
+        self.toggle.toggled.connect(self.show_format)
+        self.format.currentIndexChanged.connect(self.show_format)
+        self.delivery.currentIndexChanged.connect(self.show_format)
+        self.show_format()
+        self.language.currentIndexChanged.connect(self.show_secondary)
+        self.show_secondary()
+        add = button('添加视频…', self.choose_files)
+        add.setObjectName('add')
+        row(options, add, button('添加文件夹…', self.choose_folder),
+            button('指定原文字幕…', self.choose_english),
+            None, button('上移', lambda: self.move_item(-1)), button('下移', lambda: self.move_item(1)),
+            button('移除所选', self.remove_selected), button('清空列表', self.clear_queue))
+        self.note = QLabel()
+        self.note.setObjectName('hint')
+        self.source_language.currentIndexChanged.connect(self.show_matching)
+        self.show_matching()
+        options.addWidget(self.note)
+        layout.addWidget(self.controls)
+
+        self.queue = QTreeWidget()
+        self.queue.setHeaderLabels(['视频 / 处理步骤', '状态', '本次耗时', '详情 / 结果', '进度'])
+        self.queue.header().moveSection(4, 3)
+        self.queue.header().setStretchLastSection(False)
+        self.queue.header().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.queue.setColumnWidth(4, 74)
+        self.queue.setAlternatingRowColors(True)
+        self.queue.setSelectionMode(QTreeWidget.ExtendedSelection)
+        self.queue.setColumnWidth(0, 300)
+        self.queue.setColumnWidth(1, 108)
+        self.queue.setColumnWidth(2, 95)
+        self.queue.currentItemChanged.connect(self.show_detail)
+        self.empty = QLabel('拖入视频或整个文件夹\n\n支持 MP4、MKV、MOV 等格式，自动包含子目录')
+        self.empty.setObjectName('hint')
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setAttribute(Qt.WA_TransparentForMouseEvents)
+        QVBoxLayout(self.queue.viewport()).addWidget(self.empty)
+        layout.addWidget(self.queue, 1)
+        self.detail = QLabel()
+        self.detail.setTextFormat(Qt.PlainText)
+        self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.detail.setWordWrap(True)
+        self.detail.setMinimumWidth(1)
+        layout.addWidget(self.detail)
+        self.bar = QProgressBar()
+        self.bar.setValue(0)
+        layout.addWidget(self.bar)
+        self.start = button('开始生成', self.begin)
+        self.start.setObjectName('start')
+        self.pause = button('暂停队列', self.stop)
+        self.pause.setToolTip('停止当前任务，保留可复用的识别和翻译结果')
+        self.open = button('打开输出目录', self.open_output)
+        self.summary = QLabel()
+        row(layout, self.summary, None, self.open, self.pause, self.start)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.process = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert('PYTHONIOENCODING', 'utf-8')
+        env.insert('PYTHONUTF8', '1')
+        self.process.setProcessEnvironment(env)
+        self.process.setProcessChannelMode(QProcess.MergedChannels)
+        self.process.readyReadStandardOutput.connect(self.read)
+        self.process.finished.connect(self.finished)
+        self.process.errorOccurred.connect(self.error)
+        pending = prefs.get('pending', [])
+        if isinstance(pending, list):
+            for task in pending:
+                if not isinstance(task, dict):
+                    continue
+                path, english = task.get('video'), task.get('english')
+                if isinstance(path, str) and Path(path).is_absolute() and Path(path).suffix.lower() in FORMATS:
+                    if english is None or (isinstance(english, str) and Path(english).is_absolute()
+                                           and Path(english).suffix.lower() in ('.srt', '.ass')):
+                        self.append(Path(path), english)
+        self.refresh()
+        if self.items():
+            self.detail.setText('已恢复上次未完成的队列。点击「继续生成」复用有效缓存。')
+            self.start.setText('继续生成')
+
+    def items(self):
+        return [self.queue.topLevelItem(i) for i in range(self.queue.topLevelItemCount())]
+
+    def show_matching(self):
+        code = self.source_language.currentData()
+        tags = {'auto': '.en、.eng、.orig', 'en': '.en、.eng', 'zh': '.orig'}.get(code, '.' + code)
+        self.note.setText(f'自动匹配同名的 {tags} 原文字幕（SRT / ASS），未找到时将识别语音。')
+
+    def show_secondary(self):
+        for widget in self.secondary:
+            widget.setVisible(self.language.currentData() == 'bilingual')
+
+    def show_format(self):
+        styled = self.format.currentData() == 'ass'
+        self.toggle.setVisible(styled)
+        self.panel.setVisible(styled and self.toggle.isChecked())
+        self.mode_hint.setText('仅保留原画、全部原音轨和新字幕，不重新编码，不带原字幕轨' if self.delivery.currentData() == 'mkv'
+                               else '单独保存字幕，原视频保持不变')
+
+    def options(self):
+        scene = self.scene.currentData()
+        values = {'source_language': self.source_language.currentData(), 'scene': scene,
+                  'language': self.language.currentData(), 'format': self.format.currentData(),
+                  'delivery': self.delivery.currentData()}
+        if self.model.currentData():
+            values['model_dir'] = self.model.currentData()
+        if scene not in ('general', 'f1'):
+            values.update(scene='general', library=scene)
+        for name, widget in self.fields.items():
+            if isinstance(widget, QFontComboBox):
+                values[name] = widget.currentFont().family()
+            elif isinstance(widget, QSpinBox):
+                values[name] = widget.value()
+            else:
+                values[name] = widget.currentData()
+        return values
+
+    def save(self):
+        try:
+            pending = [dict(video=item.data(0, ROLE), english=item.data(2, ROLE))
+                       for item in self.items() if not item.data(1, ROLE)]
+            atomic_json(self.state, dict(self.options(), directory=self.output.text().strip(), pending=pending,
+                        models=[self.model.itemData(i) for i in range(1, self.model.count())],
+                        libraries=[self.scene.itemData(i) for i in range(2, self.scene.count())]))
+        except OSError as exc:
+            self.detail.setText(f'无法保存队列，请检查目录权限或剩余空间。{exc}')
+
+    def add_resource(self, combo, path, restoring=False):
+        try:
+            if combo is self.model:
+                path = validate_model(path)
+                label = path.name
+            else:
+                label = load_library(path)['name']
+        except (ValueError, OSError) as exc:
+            if not restoring:
+                QMessageBox.warning(self, '导入失败', str(exc))
+                return
+            label = f'不可用 · {path.name}'
+        index = combo.findData(str(path))
+        if index < 0:
+            index = combo.count()
+            combo.addItem(label, str(path))
+        else:
+            combo.setItemText(index, label)
+        combo.setItemData(index, str(path), Qt.ToolTipRole)
+        if not restoring:
+            combo.setCurrentIndex(index)
+            self.detail.setText(f'已选用 {label}，仅记录路径，不复制文件。{path}')
+            self.save()
+
+    def choose_model(self):
+        folder = QFileDialog.getExistingDirectory(self, '选择本机 CTranslate2 Whisper 模型文件夹')
+        if folder:
+            self.add_resource(self.model, Path(folder))
+
+    def choose_library(self):
+        name, _ = QFileDialog.getOpenFileName(self, '选择领域库', '', '领域库 (*.json)')
+        if name:
+            self.add_resource(self.scene, Path(name))
+
+    def choose_output(self):
+        folder = QFileDialog.getExistingDirectory(self, '选择字幕目录', self.output.text())
+        if folder:
+            self.output.setText(folder)
+
+    def choose_files(self):
+        names, _ = QFileDialog.getOpenFileNames(self, '选择视频', '', '视频 (' + ' '.join('*' + ext for ext in FORMATS) + ')')
+        if names:
+            self.add(names)
+
+    def choose_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, '添加文件夹及所有子文件夹中的视频')
+        if folder:
+            self.add([folder])
+
+    def choose_english(self):
+        selected = self.queue.selectedItems()
+        if len(selected) != 1 or selected[0].data(1, ROLE):
+            self.detail.setText('请先选中一个尚未完成的视频。移除后重新添加可恢复自动匹配。')
+            return
+        item = selected[0]
+        name, _ = QFileDialog.getOpenFileName(self, '选择原文字幕', str(Path(item.data(0, ROLE)).parent), '原文字幕 (*.srt *.ass)')
+        if name:
+            item.setData(2, ROLE, name)
+            item.setText(3, '原文字幕 · ' + name)
+            self.show_detail(item)
+            self.save()
+
+    def dragEnterEvent(self, event):
+        if not self.current and any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        if not self.current:
+            self.add([url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()])
+            event.acceptProposedAction()
+
+    def append(self, path, english=None):
+        item = QTreeWidgetItem([f'{path.name}  ·  {path.parent.name}', '待处理', '—', '原文字幕 · ' + english if english else ''])
+        item.setData(0, ROLE, str(path))
+        item.setData(2, ROLE, english)
+        item.setToolTip(0, str(path))
+        self.queue.addTopLevelItem(item)
+
+    def add(self, paths):
+        known = {Path(item.data(0, ROLE)) for item in self.items() if not item.data(1, ROLE)}
+        before = len(known)
+        try:
+            for path in videos(paths):
+                if path not in known:
+                    self.append(path)
+                    known.add(path)
+        except OSError as exc:
+            QMessageBox.warning(self, '读取视频失败', str(exc))
+        self.refresh()
+        self.save()
+        count = len(known) - before
+        self.detail.setText(f'已添加 {count} 个视频。逐个生成字幕，自动跳过已有成品。' if count else '没有新增视频，请检查格式或是否重复添加。')
+
+    def move_item(self, delta):
+        index = self.queue.indexOfTopLevelItem(self.selected_task())
+        if index >= 0 and 0 <= index + delta < self.queue.topLevelItemCount():
+            item = self.queue.takeTopLevelItem(index)
+            self.queue.insertTopLevelItem(index + delta, item)
+            self.queue.setCurrentItem(item)
+            self.save()
+
+    def clear_queue(self):
+        self.queue.clear()
+        self.refresh()
+        self.save()
+
+    def remove_selected(self):
+        for item in self.queue.selectedItems():
+            if not item.parent():
+                self.queue.takeTopLevelItem(self.queue.indexOfTopLevelItem(item))
+        self.refresh()
+        self.save()
+
+    def selected_task(self):
+        item = self.queue.currentItem()
+        return item.parent() or item if item else None
+
+    def destination(self, item):
+        return Path(self.output.text().strip()) if self.output.text().strip() else Path(item.data(0, ROLE)).parent
+
+    def open_output(self, *_):
+        item = self.selected_task() or self.current or self.queue.topLevelItem(0)
+        if item:
+            folder = Path(item.data(3, ROLE)).parent if item.data(3, ROLE) else self.destination(item)
+            if not folder.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                self.detail.setText(f'暂时无法打开目录，请确认该目录已创建。{folder}')
+
+    def show_detail(self, item):
+        if item:
+            self.detail.setText(item.text(3) or item.data(0, ROLE) or item.text(0))
+
+    def refresh(self):
+        items = self.items()
+        done = sum(bool(item.data(1, ROLE)) for item in items)
+        failed = sum(item.text(1) == '失败' for item in items)
+        self.summary.setText(f'已完成 {done} / {len(items)}    失败 {failed}')
+        self.controls.setEnabled(not self.current)
+        self.pause.setEnabled(bool(self.current) and not self.stopping)
+        self.open.setEnabled(bool(items))
+        self.empty.setVisible(not items)
+        self.start.setEnabled(not self.current and done < len(items))
+        self.start.setText('继续生成' if failed or self.stopping else '开始生成')
+        if not items:
+            self.detail.setText('按列表顺序处理，自动跳过已校验的成品。暂停后可继续。')
+            self.bar.setRange(0, 100)
+            self.bar.setValue(0)
+
+    def begin(self):
+        if self.current:
+            return
+        opts = self.options()
+        try:
+            if 'library' in opts:
+                load_library(Path(opts['library']))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, '请重新选择模型或领域库', str(exc))
+            return
+        if opts['format'] == 'ass' and opts['language'] == 'bilingual' and opts['en_font_size'] >= opts['font_size']:
+            QMessageBox.warning(self, '字号设置', '请在字幕样式中将原文字号调至小于中文字号。')
+            return
+        if self.output.text().strip() and not Path(self.output.text().strip()).is_absolute():
+            QMessageBox.warning(self, '保存位置', '请选择完整目录，或留空保存到各视频旁。')
+            return
+        self.stopping = False
+        self.pending = [item for item in self.items() if not item.data(1, ROLE)]
+        self.args = []
+        for name, value in opts.items():
+            self.args += ['--' + name.replace('_', '-'), str(value)]
+        self.save()
+        self.advance()
+
+    def advance(self):
+        if self.stopping or not self.pending:
+            self.refresh()
+            return
+        self.current = item = self.pending.pop(0)
+        item.takeChildren()
+        item.setText(4, '—')
+        self.queue.setCurrentItem(item)
+        self.report('正在启动', '准备处理 ' + item.text(0))
+        self.bar.setRange(0, 0)
+        self.started = time.monotonic()
+        self.tick()
+        self.timer.start(1000)
+        self.refresh()
+        self.buffer = b''
+        self.error_line = ''
+        english = ['--english', item.data(2, ROLE)] if item.data(2, ROLE) else []
+        self.process.start(str(PYTHON), ['-u', str(APP / 'fast_subtitles.py'), item.data(0, ROLE),
+                           '--output', str(self.destination(item)), *english, *self.args])
+
+    def tick(self):
+        if self.current:
+            self.current.setText(2, clock_text(time.monotonic() - self.started))
+
+    def report(self, stage, message):
+        self.current.setText(1, '并行处理中' if ' + ' in stage else stage)
+        self.current.setToolTip(1, stage)
+        self.current.setText(3, message)
+        self.current.setToolTip(3, message)
+        self.detail.setText(message)
+
+    def show_steps(self, steps):
+        item = self.current
+        first = not item.childCount()
+        for index, step in enumerate(steps):
+            child = item.child(index)
+            if child is None:
+                child = QTreeWidgetItem(item)
+                child.setFlags(Qt.ItemIsEnabled)
+            seconds = step.get('seconds', 0)
+            elapsed = f'{seconds:.2f} 秒' if seconds < 60 else clock_text(seconds)
+            status = step['status']
+            percent = step.get('percent')
+            child.setText(0, step['name'])
+            child.setText(1, status)
+            child.setText(2, '—' if status == '等待中' else elapsed)
+            child.setText(3, step.get('detail', ''))
+            child.setToolTip(3, child.text(3))
+            child.setText(4, '—' if percent is None else f'{percent:g}%')
+            color = {'进行中': '#105cad', '完成': '#126043', '失败': '#ac3026'}.get(status, '#556477')
+            child.setForeground(1, QColor(color))
+            child.setForeground(4, QColor(color))
+        if first and steps:
+            item.setExpanded(True)
+            self.queue.scrollToItem(item, QTreeWidget.PositionAtTop)
+
+    def read(self, final=False):
+        self.buffer += bytes(self.process.readAllStandardOutput())
+        lines = self.buffer.split(b'\n')
+        self.buffer = b'' if final else lines.pop()
+        for line in lines:
+            if not self.current or self.stopping or not line.strip():
+                continue
+            try:
+                info = json.loads(line)
+            except ValueError:
+                self.error_line = line.decode('utf-8', errors='replace').strip()[-350:]
+                continue
+            if not isinstance(info, dict) or 'stage' not in info:
+                continue
+            self.report(str(info['stage']), str(info.get('message', '')))
+            if info.get('steps'):
+                self.show_steps(info['steps'])
+            percent = info.get('percent')
+            if info['stage'] != '失败' and isinstance(percent, (float, int)) and 0 <= percent <= 100:
+                self.current.setText(4, f'{percent:g}%')
+                self.bar.setRange(0, 100)
+                self.bar.setValue(round(percent))
+            if isinstance(info.get('output'), str):
+                self.current.setData(3, ROLE, info['output'])
+
+    def error(self, error):
+        if error == QProcess.FailedToStart:
+            self.error_line = self.process.errorString()
+            self.finished(-1, QProcess.CrashExit)
+
+    def finished(self, code, status):
+        self.read(final=True)
+        self.timer.stop()
+        self.tick()
+        self.bar.setRange(0, 100)
+        if self.stopping:
+            self.report('已暂停', '已停止当前任务，点击「继续生成」复用有效缓存。')
+        elif code == 0 and status == QProcess.NormalExit:
+            self.bar.setValue(100)
+            self.current.setText(4, '100%')
+            self.current.setData(1, ROLE, True)
+            stage = '已跳过' if self.current.text(1) == '已跳过' else '已完成'
+            self.report(stage, self.current.data(3, ROLE) or self.current.text(3))
+        else:
+            reason = self.current.text(3) if self.current.text(1) == '失败' else self.error_line
+            self.report('失败', reason or f'进程退出码 {code}')
+        for i in range(self.current.childCount()):
+            step = self.current.child(i)
+            if step.text(1) == '进行中':
+                step.setText(1, '已暂停' if self.stopping else '已结束')
+                step.setForeground(1, QColor('#556477'))
+        self.current = None
+        self.save()
+        self.advance()
+        if self.closing:
+            self.close()
+
+    def stop(self):
+        if not self.current or self.stopping:
+            return
+        self.stopping = True
+        self.pause.setEnabled(False)
+        self.report('停止中', '正在停止当前任务及其子进程…')
+        if self.process.state() == QProcess.Starting:
+            self.process.started.connect(self.stop_tree, Qt.SingleShotConnection)
+        else:
+            self.stop_tree()
+
+    def stop_tree(self):
+        pid = self.process.processId()
+        if pid:
+            self.killer = QProcess(self)
+            self.killer.finished.connect(self.stopped)
+            self.killer.errorOccurred.connect(lambda _: self.stopped(-1))
+            self.killer.start(str(Path(os.environ['SystemRoot']) / 'System32/taskkill.exe'),
+                              ['/PID', str(pid), '/T', '/F'])
+
+    def stopped(self, code):
+        if code and self.stopping and self.current and self.process.state() == QProcess.Running:
+            self.stopping = False
+            self.closing = False
+            self.report('停止失败', '任务仍在运行，请重试暂停。')
+            self.refresh()
+
+    def closeEvent(self, event):
+        if self.current:
+            event.ignore()
+            if not self.stopping and QMessageBox.question(self, '正在处理', '停止并保留队列后关闭？') == QMessageBox.Yes:
+                if self.current:
+                    self.closing = True
+                    self.stop()
+                else:
+                    event.accept()
+            return
+        self.save()
+        event.accept()
+
+
+def main(argv=None):
+    argv = sys.argv if argv is None else argv
+    app = QApplication(argv)
+    window = SubtitleWindow()
+    if len(argv) > 1:
+        window.add(argv[1:])
+    window.show()
+    return app.exec()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

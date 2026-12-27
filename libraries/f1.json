@@ -1,0 +1,25 @@
+{
+  "name": "F1 赛事",
+  "domain": "f1",
+  "hotwords": [],
+  "terms": {
+    "Verstappen": "维斯塔潘", "Norris": "诺里斯", "Piastri": "皮亚斯特里", "Leclerc": "勒克莱尔",
+    "Hamilton": "汉密尔顿", "Russell": "拉塞尔", "Antonelli": "安东内利", "Alonso": "阿隆索",
+    "Sainz": "塞恩斯", "Gasly": "加斯利", "Hulkenberg": "霍肯伯格", "Bortoleto": "博托莱托",
+    "Hadjar": "哈贾尔", "Lawson": "劳森", "Tsunoda": "角田裕毅", "Albon": "阿尔本", "Ocon": "奥康",
+    "Stroll": "斯特罗尔", "Bearman": "贝尔曼", "Colapinto": "科拉平托", "Perez": "佩雷兹",
+    "Ricciardo": "里卡多", "Zhou Guanyu": "周冠宇", "Bottas": "博塔斯", "McLaren": "迈凯伦",
+    "Ferrari": "法拉利", "Red Bull": "红牛", "Mercedes": "梅赛德斯", "Williams": "威廉姆斯",
+    "Sauber": "索伯", "Haas": "哈斯", "Aston Martin": "阿斯顿·马丁", "box this lap": "这圈进站",
+    "undercut": "提前进站抢位", "dirty air": "脏空气", "track limits": "赛道限制",
+    "front wing": "前翼", "double yellow": "双黄旗", "stint": "赛段", "pit wall": "指挥台",
+    "VSC": "虚拟安全车", "safety car": "安全车", "pit lane": "维修区", "race control": "赛事控制中心"
+  },
+  "phrases": {
+    "Box, box.": "进站，进站。", "Box, box!": "进站，进站！",
+    "Box this lap.": "这圈进站。", "Safety car deployed.": "安全车已出动。",
+    "Front wing damage.": "前翼受损。", "Double yellow flags.": "双黄旗。",
+    "DRS enabled.": "DRS 已启用。", "DRS disabled.": "DRS 已关闭。",
+    "Lights out and away we go!": "红灯熄灭，比赛开始！"
+  }
+}
