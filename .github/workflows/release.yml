@@ -9,7 +9,9 @@ on:
 permissions:
   contents: read
 
-concurrency: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'verify-main' || 'release-v0.1.0' }}
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'verify-main' || 'release-v0.1.0' }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 
 env:
   TAG: v0.1.0
