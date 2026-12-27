@@ -1,14 +1,25 @@
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import dependency_check as deps
+import subtitle_paths as paths
 
 
 class DependencyChecks(unittest.TestCase):
+    def test_local_tools_use_native_names(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(paths,'LOCAL_FFMPEG',Path(folder)):
+            for platform, suffix in [('win32','.exe'), ('darwin',''), ('linux','')]:
+                with patch.object(sys, 'platform',platform):
+                    for name in ('ffmpeg','ffprobe'):
+                        local = Path(folder)/(name+suffix)
+                        local.touch()
+                        self.assertEqual(paths.tool(name), local)
+
     @patch.object(deps.subprocess, 'run')
     def test_version(self, run):
         for name in ('ffmpeg', 'ffprobe'):
@@ -45,6 +56,7 @@ class DependencyChecks(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 deps._load_cuda_dlls()
 
+    @patch.object(sys, 'platform', 'win32')
     def test_cuda(self):
         with patch.dict(sys.modules, ctranslate2=None):
             self.assertEqual(deps.check('cuda'), 'runtime')
@@ -58,6 +70,19 @@ class DependencyChecks(unittest.TestCase):
             self.assertEqual(deps.check('cuda'), 'runtime')
             ct.get_supported_compute_types.return_value.add('int8_float32')
             self.assertEqual(deps.check('cuda'), '')
+            load.side_effect = OSError()
+            self.assertEqual(deps.check('cuda'), 'runtime')
+
+    def test_macos_cpu_linux_cuda(self):
+        with patch.object(sys,'platform','darwin'), patch.dict(sys.modules, ctranslate2=None):
+            self.assertEqual(deps.check('cuda'), 'no_gpu')
+        ct = Mock()
+        ct.get_cuda_device_count.return_value = 1
+        ct.get_supported_compute_types.return_value = {'int8_float32'}
+        with patch.object(sys,'platform','linux'), patch.dict(sys.modules, ctranslate2=ct), \
+                patch.object(deps.os,'name','posix'), patch.object(deps.ctypes,'CDLL') as load:
+            self.assertEqual(deps.check('cuda'), '')
+            self.assertEqual([c.args[0] for c in load.call_args_list], ['libcublas.so.12','libcudnn.so.9'])
             load.side_effect = OSError()
             self.assertEqual(deps.check('cuda'), 'runtime')
 

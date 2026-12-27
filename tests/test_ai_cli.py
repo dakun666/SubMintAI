@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import ai_cli as cli
+import configured_models
 
 
 class AICommands(unittest.TestCase):
@@ -21,7 +23,7 @@ class AICommands(unittest.TestCase):
                     self.assertEqual(flag, args[1])
                     self.assertNotIn('--model', args)
                     if provider == 'deepseek':
-                        self.assertEqual('dsh.exe', args[0])
+                        self.assertEqual('dsh.exe' if os.name == 'nt' else 'dsh', args[0])
                         self.assertEqual('-', args[-1])
                         with self.assertRaises(ValueError):
                             cli.command(provider, 'unsupported')
@@ -44,6 +46,23 @@ class AICommands(unittest.TestCase):
         for bad in ('{}not-json', '{"type":"error"}', '{"type":"text"}', '{"type":"tool_use"}'):
             with self.assertRaises(ValueError):
                 cli.response_text('opencode', payload + '\n' + bad)
+
+    def test_posix_and_windows_launchers(self):
+        for host, suffix in [('posix',''),('nt','.cmd')]:
+            available = {'agent'+suffix, 'dsh'+suffix, 'codex'+suffix}
+            with patch.object(cli.os, 'name', host), patch.object(cli.shutil, 'which', side_effect=lambda x: x if x in available else None):
+                self.assertEqual(cli.executable('cursor'), 'agent'+suffix)
+                self.assertEqual(cli.executable('deepseek'), 'dsh'+suffix)
+                self.assertEqual(cli.executable('codex'), 'codex'+suffix)
+
+    def test_global_npm_model_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models = root/'lib/node_modules/@google/gemini-cli/node_modules/@google/gemini-cli-core/dist/src/config/models.js'
+            models.parent.mkdir(parents=True)
+            models.write_text('export const GEMINI_MODEL_ALIAS_FAST = "fast";', encoding='utf8')
+            with patch.object(configured_models,'os',name='posix'):
+                self.assertEqual(list(configured_models._gemini_models(root/'bin/gemini')), ['fast'])
 
     def test_temporary_tool_policies(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(cli.subprocess, 'run') as run:

@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -57,6 +58,36 @@ class FastSubtitles(unittest.TestCase):
             self.assertEqual(pysubs2.load(ass['output'])[0].plaintext,'这圈进站。')
             self.assertEqual(pysubs2.load(srt['output'])[1].plaintext,'Front wing damage.\n前翼受损。')
             self.assertEqual(srt['steps'][1]['status'],'已复用')
+
+    def test_posix_concurrent_export_does_not_replace_winner(self):
+        link = os.link
+        def publish_race(tmp, out):
+            if out.name == 'race.en.srt':
+                out.write_text('winner', 'utf8')
+            link(tmp, out)
+        with patch.object(sys,'platform','linux'), patch.object(os,'link',side_effect=publish_race):
+            event = self.execute('--format','srt')
+        self.assertEqual(Path(event['output']).name,'race.1.en.srt')
+        self.assertEqual((self.folder/'out/race.en.srt').read_text('utf8'),'winner')
+
+    def test_job_lock_requires_release(self):
+        path = self.folder/'run.lock'
+        lock = f.acquire_lock(path)
+        try:
+            with self.assertRaisesRegex(RuntimeError, '任务仍在运行'):
+                f.acquire_lock(path)
+        finally:
+            f.release_lock(lock)
+        f.release_lock(f.acquire_lock(path))
+        self.assertEqual(path.read_bytes(), b'0')
+
+    def test_lock_refuses_to_truncate_another_file(self):
+        path = self.folder/'run.lock'
+        self.video.write_bytes(b'0')
+        os.link(self.video, path)
+        with self.assertRaises(OSError):
+            f.acquire_lock(path)
+        self.assertEqual(self.video.read_bytes(), b'0')
 
     def test_ai_provider_and_model_isolate_translation_proofreading_and_output(self):
         self.source.write_text('1\n00:00:00,100 --> 00:00:01,500\nSignal [bleep] lost.\n','utf8')

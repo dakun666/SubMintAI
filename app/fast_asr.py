@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from itertools import chain, product
 from pathlib import Path
 
+from dependency_check import check
 from ffmpeg_progress import run_progress
 from runtime_io import atomic_json
 from subtitle_paths import FF, PROBE, MODEL, CUDA_DIR
@@ -247,8 +248,8 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
     model_dir = model_dir or MODEL
     if model_dir is None:
         raise ValueError("请先下载或导入识别模型，或指定原文字幕")
-    if CUDA_DIR and CUDA_DIR.is_dir():
-        os.environ["PATH"] = str(CUDA_DIR) + os.pathsep + os.environ["PATH"]
+    if os.name == "nt" and CUDA_DIR and CUDA_DIR.is_dir() and str(CUDA_DIR) not in os.get_exec_path():
+        os.environ["PATH"] = str(CUDA_DIR) + os.pathsep + os.environ.get("PATH", "")
     import ctranslate2
     from faster_whisper import WhisperModel, __version__
 
@@ -262,10 +263,7 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
             version.append([name, stat.st_size, stat.st_mtime_ns])
     language = None if source_language == "auto" else source_language
     model = None
-    try:
-        gpu = os.getenv('SUBMINT_CPU_ONLY') != '1' and bool(ctranslate2.get_cuda_device_count())
-    except RuntimeError:
-        gpu = False
+    gpu = os.getenv('SUBMINT_CPU_ONLY') != '1' and not check('cuda')
     last = 0
     for offset, audio, total in _audio(video, job, audio_progress):
         progress(offset / RATE, total)
@@ -277,12 +275,15 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
         if rows is not None:
             language = detected
         else:
-            # CUDA DLLs can fail on the first decode, after model construction succeeds.
+            # CUDA libraries can fail on the first decode, after model construction succeeds.
             while True:
                 try:
                     if model is None:
+                        compute = "int8_float32" if gpu else "int8"
+                        if not gpu and compute not in ctranslate2.get_supported_compute_types("cpu"):
+                            compute = "float32"
                         model = WhisperModel(str(model_dir), device="cuda" if gpu else "cpu",
-                                             compute_type="int8_float32" if gpu else "int8", local_files_only=True)
+                                             compute_type=compute, local_files_only=True)
                     segments, info = model.transcribe(audio, language=language, beam_size=5, temperature=0.0,
                                                       word_timestamps=True, vad_filter=True, hotwords=hotwords,
                                                       condition_on_previous_text=False)

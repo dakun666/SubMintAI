@@ -3,6 +3,7 @@ import ctypes
 import json
 import os
 import subprocess
+import sys
 
 from ai_cli import PROVIDERS, executable
 from subtitle_paths import CUDA_DIR, FF, PROBE
@@ -35,6 +36,8 @@ def _load_cuda_dlls():
 
 
 def _cuda():
+    if sys.platform == 'darwin':
+        return 'no_gpu'
     try:
         import ctranslate2
         if not ctranslate2.get_cuda_device_count():
@@ -43,6 +46,10 @@ def _cuda():
             return 'runtime'
         if os.name == 'nt':
             _load_cuda_dlls()
+        else:
+            for name in ('libcublas.so.12', 'libcudnn.so.9'):
+                local = CUDA_DIR / name
+                ctypes.CDLL(str(local) if local.is_file() else name)
     except Exception:
         # Native extension imports and driver queries can fail independently of FFmpeg.
         return 'runtime'

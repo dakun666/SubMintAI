@@ -1,5 +1,6 @@
 """Fixed non-interactive commands. Send subtitle data only through stdin."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -32,7 +33,10 @@ def executable(provider):
         raise ValueError(provider)
     names = {'cursor': ('cursor-agent', 'agent'), 'deepseek': ('dsh',)}.get(provider, (provider,))
     for name in names:
-        path = shutil.which(name + '.exe') or shutil.which(name + '.cmd')
+        if os.name == 'nt':
+            path = shutil.which(name + '.exe') or shutil.which(name + '.cmd')
+        else:
+            path = shutil.which(name)
         if path:
             return path
     return None
@@ -66,7 +70,7 @@ def command(provider, model):
 def opencode_config(exe):
     # OpenCode v2 renamed the permission key and changed the rule schema.
     version = subprocess.run([exe, '--version'], capture_output=True, timeout=15, encoding='utf8',
-                             errors='replace', creationflags=subprocess.CREATE_NO_WINDOW)
+                             errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     major = re.search(r'(?<![\d.])([12])\.\d+\.', version.stdout)
     if version.returncode or not major:
         raise RuntimeError('无法识别 OpenCode 版本')

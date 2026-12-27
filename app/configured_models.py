@@ -61,6 +61,13 @@ def _claude_models(exe):
 def _gemini_models(exe):
     # Read the installed npm package as text. Do not run JS or start an authenticated ACP session.
     modules = Path(exe).parent / 'node_modules'
+    if os.name != 'nt' and not modules.is_dir():
+        # Global npm installs link bin/gemini to lib/node_modules/@google/gemini-cli.
+        try:
+            modules = next((p for p in Path(exe).resolve().parents if p.name == 'node_modules'),
+                           Path(exe).parent.parent / 'lib/node_modules')
+        except (RuntimeError, OSError):
+            return
     for root in (modules / '@google/gemini-cli/node_modules', modules):
         try:
             text = (root / '@google/gemini-cli-core/dist/src/config/models.js').read_text(encoding='utf8')

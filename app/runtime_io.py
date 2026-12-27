@@ -1,24 +1,36 @@
-"""Atomic durable state and conservative Windows process checks."""
-import json,os,tempfile,time
+"""Atomic durable state and conservative process checks."""
+import errno,json,os,stat,tempfile,time
 from pathlib import Path
 
 def acquire_lock(path):
     """OS lock prevents concurrent stale-lock recovery; PID supports legacy callers."""
-    f=open(path,'a+b')
+    if os.name == 'nt':
+        f = open(path, 'a+b')
+    else:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        f = os.fdopen(fd, 'r+b')
     try:
-        f.seek(0)
-        if os.name=='nt':
-            import msvcrt
-            msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
-        else:
-            import fcntl
-            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+            raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+        try:
+            f.seek(0)
+            if os.name=='nt':
+                import msvcrt
+                msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise RuntimeError('任务仍在运行，不能重复启动') from exc
+            raise
         f.seek(0);text=f.read().decode('ascii').strip()
         if text and text!='0' and process_alive(int(text)):
             raise RuntimeError('任务仍在运行，不能重复启动')
         f.seek(0);f.truncate();f.write(str(os.getpid()).encode());f.flush()
         return f
-    except Exception:
+    except BaseException:
         f.close();raise
 
 def release_lock(f):

@@ -1,3 +1,4 @@
+import os
 import sys
 import tempfile
 import numpy as np
@@ -23,6 +24,7 @@ class SubtitleCues(unittest.TestCase):
         model.transcribe.return_value = (segments, SimpleNamespace(language="en"))
         with tempfile.TemporaryDirectory() as tmp, patch("fast_asr._audio", return_value=audio), \
                 patch("ctranslate2.get_cuda_device_count", return_value=0), \
+                patch("ctranslate2.get_supported_compute_types", return_value={"int8"}), \
                 patch("faster_whisper.WhisperModel", return_value=model) as load:
             job = Path(tmp)
             weights = job / "model.bin"
@@ -62,7 +64,8 @@ class SubtitleCues(unittest.TestCase):
         gpu = Mock()
         gpu.transcribe.side_effect = RuntimeError("cublas not found")
         with patch('fast_asr._audio', return_value=audio), patch('fast_asr.MODEL') as model, \
-                patch('ctranslate2.get_cuda_device_count', return_value=1), \
+                patch.dict(os.environ, SUBMINT_CPU_ONLY='0'), patch('fast_asr.check', return_value=''), \
+                patch('ctranslate2.get_supported_compute_types', return_value={'int8'}), \
                 patch('faster_whisper.WhisperModel', side_effect=[gpu, cpu]) as load, \
                 patch('fast_asr.atomic_json'), patch.object(Path, 'exists', return_value=False):
             (model / 'model.bin').stat.return_value.st_mtime_ns = 42
@@ -70,6 +73,19 @@ class SubtitleCues(unittest.TestCase):
             self.assertEqual([r['text'] for r in rows], ['今日は。', '今日は。'])
             self.assertEqual([c.kwargs['language'] for c in cpu.transcribe.call_args_list], [None, 'ja'])
             self.assertEqual(load.call_args.kwargs['compute_type'], 'int8')
+
+    def test_forced_cpu_without_int8(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SUBMINT_CPU_ONLY='1'), \
+                patch('fast_asr.check', side_effect=AssertionError), \
+                patch('ctranslate2.get_supported_compute_types', return_value={'float32'}), \
+                patch('fast_asr._audio',return_value=[(0,np.zeros(RATE),1)]), \
+                patch('faster_whisper.WhisperModel') as load:
+            job = Path(tmp)
+            (job/'model.bin').touch()
+            segment = SimpleNamespace(start=0, end=1, words=None, text='Hello.')
+            load.return_value.transcribe.return_value = ([segment], SimpleNamespace(language='en'))
+            list(transcribe(None, job, Mock(), model_dir=job))
+            load.assert_called_once_with(str(job), device='cpu', compute_type='float32', local_files_only=True)
 
     def test_decoder_loop_keeps_commentary_and_radio(self):
         text = 'to the party.' + ' La,' * 24 + ' Lap 57.'

@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import tempfile
 import re
 import subprocess
@@ -13,7 +14,7 @@ from pathlib import Path
 import pysubs2
 from ai_cli import PROVIDERS, command, model_id, prepare_workdir, response_text
 from dependency_check import check
-from subtitle_paths import ROOT, MODEL
+from subtitle_paths import ROOT, MODEL, DEFAULT_FONT
 from subtitle_library import load_library, validate_model
 from subtitle_timing import clock_text
 from runtime_io import acquire_lock, release_lock, atomic_json
@@ -116,7 +117,7 @@ def request_lines(job, prompt, ids, target, ai):
             with tempfile.TemporaryDirectory(prefix='submint-translate-') as work:
                 prepare_workdir(ai[0], work, cmd[0])
                 proc = subprocess.run(cmd, cwd=work, input=prompt, capture_output=True, timeout=200,
-                                      encoding='utf8', errors='replace', creationflags=subprocess.CREATE_NO_WINDOW)
+                                      encoding='utf8', errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             if proc.returncode:
                 raise RuntimeError(f'{name} 退出码 {proc.returncode}，请检查登录、网络和额度')
             text = response_text(ai[0], proc.stdout)
@@ -347,7 +348,11 @@ def publish(video, args, job, rows, clock, note):
                     break
                 continue
             try:
-                tmp.rename(out)  # Windows refuses to replace an existing destination.
+                if sys.platform == 'win32':
+                    tmp.rename(out)
+                else:
+                    # POSIX rename overwrites concurrent exports. Link the completed file exclusively.
+                    os.link(tmp, out)
                 break
             except FileExistsError:
                 continue
@@ -479,8 +484,8 @@ def parser():
     p.add_argument('--delivery', choices=['standalone', 'mkv'], default='standalone')
     p.add_argument('--language', choices=OUTPUTS, default='en', metavar='{en,bilingual,bilingual-en}',
                    help='en: original, bilingual: original + Chinese, bilingual-en: original + English')
-    p.add_argument('--font', default='Microsoft YaHei')
-    p.add_argument('--en-font', default='Microsoft YaHei')
+    p.add_argument('--font', default=DEFAULT_FONT)
+    p.add_argument('--en-font', default=DEFAULT_FONT)
     p.add_argument('--font-size', type=positive_size, default=48)
     p.add_argument('--en-font-size', type=positive_size, default=32)
     p.add_argument('--position', choices=POSITIONS, default='bottom-center')
