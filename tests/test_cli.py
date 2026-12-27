@@ -93,7 +93,7 @@ class CommandLine(unittest.TestCase):
         self.assertFalse(skill.exists())
         (launcher.parent/'ok').touch()
         result = self.cli(*args)
-        self.assertEqual(Path(result['cli']), launcher)
+        self.assertTrue(launcher.samefile(result['cli']))
         self.assertEqual(Path(result['path']), skill.resolve())
         self.assertEqual(result, self.cli(*args))
         launcher.write_text('custom command', encoding='utf8')
