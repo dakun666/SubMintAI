@@ -51,8 +51,8 @@ def parser():
         if action == 'source':
             cmd.add_argument('source', nargs='?', help='Omit to restore automatic matching')
     commands.add_parser('doctor', help='Check FFmpeg, GPU and AI commands without signing in')
-    setup = commands.add_parser('install', help='Install optional runtime components on Windows x64')
-    setup.add_argument('component', choices=('ffmpeg','cuda'))
+    setup = commands.add_parser('install', help='Install whisper.cpp or Windows FFmpeg/CUDA')
+    setup.add_argument('component', choices=('ffmpeg','cuda','whisper-cpp'))
     setup.add_argument('--accept-nvidia-license', action='store_true', help='Accept the NVIDIA licenses listed in README')
     for kind in ('models', 'glossaries'):
         resource = commands.add_parser(kind, help='List or register local ' + kind)
@@ -154,8 +154,25 @@ def main(argv=None):
                               getattr(args, 'source', None), make_jobs(args) if args.action == 'add' else None)
         emit(dict(queue=args.name, jobs=jobs))
     elif command == 'doctor':
-        emit({tool: check(tool) or 'ready' for tool in ('ffmpeg','ffprobe','cuda', *PROVIDERS)})
+        from gpu_info import detect
+        status = {tool: check(tool) or 'ready' for tool in ('ffmpeg','ffprobe','cuda','whisper_cpp', *PROVIDERS)}
+        devices = detect()
+        guidance = {}
+        if 'nvidia' in devices:
+            guidance['nvidia'] = 'CTranslate2 · CUDA' + ('' if status['cuda'] == 'ready' else
+                ' · submint install cuda --accept-nvidia-license' if os.name == 'nt' else ' · install cuBLAS 12 and cuDNN 9')
+        for vendor, backend in [('amd', 'Vulkan'), ('apple', 'Metal')]:
+            if vendor in devices:
+                guidance[vendor] = 'ggml-* · ' + backend + ('' if status['whisper_cpp'] == 'ready' else
+                                                            ' · submint install whisper-cpp')
+        emit(dict(status, gpus=devices, recommendations=guidance))
     elif command == 'install':
+        if args.component == 'whisper-cpp':
+            from install_whisper_cpp import install
+            path = install()
+            result = check('whisper_cpp')
+            emit(dict(path=str(path), checks={'whisper_cpp': result}))
+            return int(bool(result))
         folder = install_runtime(args.component, accept_nvidia_license=args.accept_nvidia_license)
         checks = ('ffmpeg','ffprobe') if args.component == 'ffmpeg' else ('cuda',)
         result = subprocess_check(checks)

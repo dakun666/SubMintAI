@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from ai_cli import PROVIDERS, executable
+from gpu_info import detect
 from subtitle_paths import CUDA_DIR, FF, PROBE
 
 
@@ -63,10 +64,14 @@ def check(name):
         return _version(name, PROBE)
     if name == 'cuda':
         return _cuda()
+    if name == 'whisper_cpp':
+        from whisper_cpp import probe
+        return probe()
     if name in PROVIDERS:
         return '' if executable(name) else 'missing'
     raise ValueError(name)
 
 
 if __name__ == '__main__':
-    print(json.dumps({name: check(name) for name in ('ffmpeg', 'ffprobe', 'cuda', *PROVIDERS)}))
+    results = {name: check(name) for name in ('ffmpeg', 'ffprobe', 'cuda', 'whisper_cpp', *PROVIDERS)}
+    print(json.dumps(dict(results, gpus=detect())))

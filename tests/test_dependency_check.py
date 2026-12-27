@@ -11,6 +11,11 @@ import subtitle_paths as paths
 
 
 class DependencyChecks(unittest.TestCase):
+    def test_whisper_cpp_reports_cli_status(self):
+        for status in ('', 'missing', 'broken'):
+            with patch('whisper_cpp.probe', return_value=status):
+                self.assertEqual(deps.check('whisper_cpp'), status)
+
     def test_local_tools_use_native_names(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(paths,'LOCAL_FFMPEG',Path(folder)):
             for platform, suffix in [('win32','.exe'), ('darwin',''), ('linux','')]:
