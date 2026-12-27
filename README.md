@@ -2,9 +2,9 @@
 
 English · [简体中文](README.zh-CN.md)
 
-SubMintAI is a batch subtitle tool for Windows. Drop in videos or folders to generate subtitles in the original language, with an optional second line in Chinese or English. Save separate ASS or SRT files, or add a switchable subtitle track to a new MKV.
+SubMintAI generates subtitles on Windows, macOS, and Linux. Use the desktop app, command line, or a local MCP client. Keep the original language, optionally add a second line in Chinese or English, and export ASS, SRT, or a new MKV with a switchable subtitle track.
 
-[Quick start](#quick-start) · [Glossaries](#glossaries) · [Command line](#command-line) · [Report an issue](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
+[Download v0.1.0](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0) · [Quick start](#quick-start) · [Glossaries](#glossaries) · [Command line](#command-line) · [MCP](#mcp) · [Report an issue](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
 
 **Speech recognition runs locally. Translation and automatic proofreading share your selected AI CLI and model.** Source-only output requires no AI CLI or sign-in. Existing source subtitles let you skip both audio extraction and speech recognition.
 
@@ -20,24 +20,25 @@ SubMintAI is a batch subtitle tool for Windows. Drop in videos or folders to gen
 
 ### 1. Install and launch
 
-On Windows 10 or 11, install Git and Python 3.10 or 3.11, then run these commands in PowerShell. You can install [FFmpeg](#ffmpeg) from the app after launch.
+Download the package for your computer from [v0.1.0](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0). Compare the archive’s SHA-256 hash with `SHA256SUMS`, then extract it to a writable folder. Open the extracted `SubMintAI-0.1.0` folder before running commands.
 
-```powershell
-git clone https://github.com/dakun666/SubMintAI.git
-cd SubMintAI
-py -3.11 -m venv .submint
-.\.submint\Scripts\python.exe -m pip install -r requirements.txt
-.\.submint\Scripts\python.exe app\subtitle_gui.py
-```
+| Platform | Release archive | Install once | Launch the desktop app |
+| --- | --- | --- | --- |
+| Windows x64 | `SubMintAI-0.1.0-windows-x64.zip` | Double-click `安装.cmd` or run `.\install.cmd` in PowerShell | `Start-GUI.cmd` |
+| macOS, Apple silicon | `SubMintAI-0.1.0-macos-arm64.zip` | `install.command` or `bash install.sh` | `Start-GUI.command` |
+| macOS, Intel | `SubMintAI-0.1.0-macos-x64.zip` | `install.command` or `bash install.sh` | `Start-GUI.command` |
+| Linux x86-64 | `SubMintAI-0.1.0-linux-x86_64.tar.gz` | `bash install.sh` | `.submint/bin/submint gui` |
 
-For Python 3.10, replace `-3.11` with `-3.10`. To launch the app again, run just the last line from the repository root. Choose a writable location for the project because SubMintAI saves the queue and cache there.
+**Installation needs internet access.** The installer creates a private `.submint` environment and downloads dependencies. It uses a compatible native Python 3.10–3.12 when available. Otherwise, it uses `uv` to fetch Python 3.11, downloading and verifying `uv` first if needed. On macOS and Linux, this fallback needs `curl`, `tar`, and `sha256sum` or `shasum`. Keep a separate installation for each platform and architecture.
+
+For a server or a machine without a desktop, run `.\install.cmd --cli-only` on Windows or `bash install.sh --cli-only` on macOS/Linux. This installs the [CLI](#command-line) and [MCP server](#mcp) without Qt. Rerun the installer without that flag to add the desktop app. From a Git checkout, use the same terminal commands and launch with `submint gui` after [activating the environment](#command-line).
 
 The **Interface** setting at the top right defaults to **System**. Chinese systems use Simplified Chinese and all other systems use English. You can switch to 简体中文 or English at any time. The app saves your choice independently of the subtitle language.
 
 Use **Dependencies** at the top right to review startup checks, open setup guides, and run the checks again. Restart the app after changing the system `PATH`.
 
 - Audio extraction and MKV output require FFmpeg. With existing source subtitles, you can still export sidecar files without it.
-- The CUDA check covers the GPU, supported compute types, and the cuBLAS 12 and cuDNN 9 libraries. The app falls back to CPU if CUDA is unavailable. Inference also depends on the model and available GPU memory.
+- macOS uses CPU transcription. Windows and Linux check for a compatible NVIDIA GPU, supported compute types, cuBLAS 12, and cuDNN 9. The app falls back to CPU if CUDA is unavailable. Inference also depends on the model and available GPU memory.
 - The AI CLI check looks for the command only. It cannot verify sign-in, model access, or quota. If the selected CLI is missing, you can still export source subtitles, reuse cached results, or use a phrase table that covers every cue.
 
 #### FFmpeg
@@ -46,7 +47,7 @@ If **Dependencies** shows FFmpeg as ready, skip the download. On Windows x64, yo
 
 The download is about 119 MB. Allow 400 MB of free space. Repairs keep the previous project copy in `.submint/ffmpeg-backup-<timestamp>/`.
 
-To install manually, extract the Windows build, add its entire `bin` folder to `PATH`, then restart SubMintAI and check **Dependencies**.
+For a manual installation, make both `ffmpeg` and `ffprobe` available on `PATH`. On Windows, add the extracted build’s `bin` folder. On macOS with Homebrew, run `brew install ffmpeg`. On Linux, use your distribution’s package manager, such as `apt install ffmpeg` on Debian or Ubuntu. Restart SubMintAI and check **Dependencies**.
 
 #### Optional NVIDIA GPU libraries
 
@@ -56,6 +57,8 @@ SubMintAI downloads pinned Windows packages for [CUDA Runtime 12.6.77](https://p
 
 If you already have compatible DLLs elsewhere, point `SUBTITLE_CUDA_DIR` at their folder and restart. A custom path takes priority. The downloader will not overwrite an existing directory or override a custom path.
 
+On Linux, follow the [faster-whisper GPU setup instructions](https://github.com/SYSTRAN/faster-whisper#gpu). For pip-installed libraries, add the cuBLAS and cuDNN library directories to `LD_LIBRARY_PATH` before starting SubMintAI.
+
 ### 2. Choose the subtitle source
 
 | What you have or need | What to do |
@@ -64,7 +67,7 @@ If you already have compatible DLLs elsewhere, point `SUBTITLE_CUDA_DIR` at thei
 | Video and source subtitles | Select the video, click **Set source subtitles**, and choose a UTF-8 SRT or ASS file. SubMintAI reads the text and timing and applies your styles on export. |
 | Translation | Choose a bilingual output and configure [one AI CLI](#translation-and-proofreading). |
 
-**No speech model is bundled or preselected.** The app downloads a multilingual model from Hugging Face only after you click **Download model** and select tiny, base, small, medium, large-v2, large-v3, or large-v3-turbo. The download dialog shows the data transferred and the total size in MB across all model files. The app saves the model in `models/downloads/<model>/`, which Git ignores, and selects it after validation.
+**No speech model is bundled or preselected.** In the desktop app, click **Download model** and select tiny, base, small, medium, large-v2, large-v3, or large-v3-turbo. The app downloads the multilingual model from Hugging Face and shows the data transferred and the total size in MB across all files. It saves the model in `models/downloads/<model>/` and selects it after validation.
 
 **Manual import** requires a CTranslate2 Whisper model such as [faster-whisper-small](https://huggingface.co/Systran/faster-whisper-small). Download the full multilingual model folder, including `model.bin`, `config.json`, `tokenizer.json`, and the supplied vocabulary and configuration files. GGUF and original Whisper `.pt` files cannot be imported directly.
 
@@ -74,9 +77,9 @@ If the video has multiple audio tracks, recognition uses the first one. Auto det
 
 #### Translation and proofreading
 
-**AI CLI** and **AI model** appear only when you select **Source + Chinese** or **Source + English**. Install one of the tools below, configure access to a model, and make sure Windows can find the command on `PATH`. Translation and proofreading may use your account quota.
+**AI CLI** and **AI model** appear only when you select **Source + Chinese** or **Source + English**. Install one of the tools below, configure access to a model, and make sure the command is on the `PATH` used by SubMintAI. Translation and proofreading may use your account quota.
 
-| AI CLI | Windows command | `--ai-cli` value |
+| AI CLI | Command | `--ai-cli` value |
 | --- | --- | --- |
 | [Codex CLI](https://developers.openai.com/codex/cli/) (default) | `codex` with `codex exec` support | `codex` |
 | [Claude Code](https://code.claude.com/docs/en/setup) | `claude` | `claude` |
@@ -166,30 +169,57 @@ Importing a model or glossary saves only its path. Changing the speech model or 
 
 ## Command line
 
-Run these examples from the repository root. Replace the sample paths with your local files.
+From the installation folder, activate the environment in each new terminal. You can also substitute the full launcher path for `submint` in every example.
 
-```powershell
-$python = ".\.submint\Scripts\python.exe"
+| Shell | Activate | Launcher without activation |
+| --- | --- | --- |
+| Windows PowerShell | `.\.submint\Scripts\Activate.ps1` | `.\.submint\Scripts\submint.cmd` |
+| macOS/Linux Bash or Zsh | `source .submint/bin/activate` | `.submint/bin/submint` |
 
-# Export Japanese source-only SRT with a local speech model
-& $python app\fast_subtitles.py lesson.mp4 --output out --source-language ja --language en --model-dir models\downloads\small --format srt
+The CLI reports job progress and results as UTF-8 JSON Lines. Start with `submint doctor` to check dependencies. Use `submint gui --ui-language en` to launch the full desktop installation in English. The other interface choices are `zh` and `auto`.
 
-# Create a bilingual ASS file from existing English subtitles with Chinese below
-& $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.en.srt --source-language en --language bilingual --format ass
+### Process files or folders
 
-# Embed English and Chinese subtitles in a new MKV using the example glossary
-& $python app\fast_subtitles.py station.mp4 --output out --source-language en --language bilingual --model-dir models\downloads\medium --library station.json --delivery mkv
+The first example needs only your video and an existing subtitle file. It skips recognition and translation. Substitute your own paths.
 
-# Use Claude Code to add English to existing Japanese subtitles in SRT format
-& $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.ja.srt --source-language ja --language bilingual-en --format srt --ai-cli claude
-
-# Show all options
-& $python app\fast_subtitles.py --help
+```sh
+submint run talk.mp4 --source-subtitles talk.en.srt --output out --format srt
+submint run --help
 ```
 
-`--source-language` sets the original language. For compatibility, `--language en` means source only, even for non-English material. Use `--library path\to\library.json` for a custom glossary.
+To transcribe videos, install FFmpeg and choose a speech model. The following commands download the multilingual small model, list registered models, and process a folder recursively. Omit `--output` to save beside each video.
 
-Choose an [`--ai-cli` value](#translation-and-proofreading) from the table above. The default is `codex`. Omit `--ai-model` to use the selected CLI’s default model. For example, add `--ai-cli gemini --ai-model flash` to a bilingual command to select Gemini CLI and its Flash model. Choose an ID that your CLI and account support. `--model-dir` sets only the local speech model.
+```sh
+submint models download small
+submint models list
+submint run videos --model small --source-language ja --format srt --output out
+```
+
+Use `submint models import PATH` or `submint glossaries import PATH` to register a local folder or JSON file. The returned name works with `--model` or `--glossary`. Use `submint glossaries list` to check names. To pass paths directly, use `--model-dir` and `--library` instead of the corresponding names.
+
+For bilingual output, configure [an AI CLI](#translation-and-proofreading) first. These jobs may send subtitle text to that service. The second example uses the [sample glossary](#glossaries) and creates a new MKV.
+
+```sh
+submint ai-models claude
+submint run talk.mp4 --source-subtitles talk.ja.srt --source-language ja --language bilingual-en --ai-cli claude --format srt
+submint run station.mp4 --model small --source-language en --language bilingual --library station.json --delivery mkv
+```
+
+`--source-language` sets the original language. For compatibility, `--language en` always means **source only**. The default translation tool is Codex. Use `--ai-model` for a supported model ID or omit it to use the CLI default. For example, `--ai-cli gemini --ai-model flash` selects the Flash alias. To open an existing output folder in a desktop session, run `submint open-output out`.
+
+On **Windows x64**, `submint install ffmpeg` installs or repairs the project’s FFmpeg copy. For optional GPU support, review the [NVIDIA packages and license terms](#optional-nvidia-gpu-libraries) first. Only if you agree, run `submint install cuda --accept-nvidia-license`.
+
+### Manage a persistent queue
+
+```sh
+submint queue --name lessons add videos --model small --format srt
+submint queue --name lessons list
+submint queue --name lessons run
+```
+
+While the queue runs, request a pause from another terminal with `submint queue --name lessons pause`. Wait for the runner to exit, then run `submint queue --name lessons resume`. Completed items are skipped. Queue commands use `default` when `--name` is omitted.
+
+Use 1-based positions after `submint queue --name lessons`. For example, `move 2 1` puts the second item first, `source 1 lesson.srt` assigns a source file, and `source 1` restores automatic matching. `remove 1` and `clear` remove queue entries only. CLI queues and registered paths live in `control/cli/`, separately from the desktop queue.
 
 ### Optional environment variables
 
@@ -199,7 +229,47 @@ Choose an [`--ai-cli` value](#translation-and-proofreading) from the table above
 | `SUBTITLE_CUDA_DIR` | Folder containing compatible CUDA runtime libraries. Recognition prefers CUDA when available and falls back to CPU. |
 | `PYVIDEOTRANS_HOME` | Optional pyVideoTrans root directory. SubMintAI can use the tools in its `ffmpeg/` subfolder. Leave unset when using the system `PATH`. |
 
+## MCP
+
+Use the local stdio server with an MCP client. Each connection runs one video at a time. Choose an existing media folder for `--root` and grant access only to files you want the client to process. Replace all example paths with absolute paths. This configuration works with clients that use an `mcpServers` object.
+
+```json
+{
+  "mcpServers": {
+    "submint": {
+      "command": "/absolute/SubMintAI-0.1.0/.submint/bin/python",
+      "args": [
+        "/absolute/SubMintAI-0.1.0/app/submint.py",
+        "mcp", "--root", "/absolute/media"
+      ]
+    }
+  }
+}
+```
+
+On Windows, use `C:/SubMintAI-0.1.0/.submint/Scripts/python.exe` as `command`, `C:/SubMintAI-0.1.0/app/submint.py` as the first argument, and a media folder such as `D:/Media`. No shell activation is needed.
+
+The example permits source-only output. To recognize speech without an existing subtitle file, add `--model-dir` and the absolute path to a local Whisper model folder to `args`. You can also supply `--library` and an absolute glossary path. Each flag and value must be a separate array entry.
+
+**Translation is disabled by default.** To authorize the service to send subtitle text for translation and proofreading, add `--allow-translation`. You may also set `--ai-cli codex` and `--ai-model MODEL` using a supported model ID. These settings apply to the whole connection.
+
+| Tool | Usage |
+| --- | --- |
+| `generate` | Start a job. Only `video` is required. Optional fields are `source_subtitles`, `output` (folder), `format` (`ass` or `srt`), `delivery` (`standalone` or `mkv`), `source_language` and `language`. Use paths relative to the media root. |
+| `status` | Poll for progress and the final output path. |
+| `pause` | Request a pause, then wait for `status` to report `paused`. |
+| `resume` | Continue a paused job or retry a failed job on this connection. |
+
+For example, call `generate` with `{"video":"talk.mp4","source_subtitles":"talk.en.srt","format":"srt","output":"out"}`. The default `language` is `en` (source only). With translation enabled, choose `bilingual` for Chinese or `bilingual-en` for English. Keep the connection open while work runs.
+
 ## Development and feedback
+
+The following commands require a Git checkout. Run the full installer, activate the environment, and make sure FFmpeg is available. The automated tests use local fixtures without model downloads or live translation. The package builder reads the committed Git tree at `HEAD` and writes four archives under `dist/`.
+
+```sh
+python -m unittest discover -s tests
+python scripts/package_release.py --ref HEAD --version 0.1.0
+```
 
 The optional Windows launcher starts the GUI using the repository’s `.submint` environment. If the .NET Framework C# compiler is installed, build it from the repository root.
 
@@ -207,13 +277,7 @@ The optional Windows launcher starts the GUI using the repository’s `.submint`
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /win32icon:app\SubMintAI.ico /out:SubMintAI.exe app\SubMintAI.cs
 ```
 
-Automated tests require FFmpeg. They run without model downloads or live translation services.
-
-```powershell
-.\.submint\Scripts\python.exe -m unittest discover -s tests
-```
-
-Read [AGENTS.md](AGENTS.md) before contributing. When [reporting an issue](https://github.com/dakun666/SubMintAI/issues), include the Windows and Python versions, the selected models, steps to reproduce, and the stage where the failure occurred.
+Read [AGENTS.md](AGENTS.md) in the source checkout before contributing. When [reporting an issue](https://github.com/dakun666/SubMintAI/issues), include the operating system, CPU architecture, Python version, selected models, steps to reproduce, and the stage where the failure occurred.
 
 ## License
 

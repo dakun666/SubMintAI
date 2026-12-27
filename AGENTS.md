@@ -4,7 +4,7 @@
 
 ## 运行环境
 
-- 目标平台是 Windows，兼容 Python 3.10 和 3.11。安装方式见 [README](README.md)。从仓库根目录运行命令。
+- 目标平台是 Windows x64、macOS Intel / Apple Silicon 和 Linux x86_64，兼容 Python 3.10–3.12。安装方式见 [README](README.md)。从仓库根目录运行命令。
 - GUI 入口是 `app/subtitle_gui.py`。可选的 `app/SubMintAI.cs` 启动器调用本仓库 `.submint` 中的 Python。改动入口时一起检查两者。
 - 不依赖个人目录或相邻项目。通过 `app/subtitle_paths.py` 解析模型和工具路径。新增设置时同步更新 GUI、CLI、缓存条件和 README。
 
@@ -13,6 +13,8 @@
 | 文件 | 职责 |
 | --- | --- |
 | `app/subtitle_gui.py` | 队列、任务恢复、参数选择、子进程和进度展示。耗时任务留在工作进程。 |
+| `app/submint.py`、`app/cli_queue.py` | 用户命令、资源注册、批处理和独立的持久队列。 |
+| `app/agent_server.py` | MCP 标准输入输出服务。限制素材目录，默认禁用外部翻译。 |
 | `app/fast_subtitles.py` | 命令行、字幕来源、并行翻译、自动校对、缓存和成品写入。 |
 | `app/fast_asr.py` | 提取音频、分段识别、断点、补查语音空档及断句。 |
 | `app/subtitle_library.py`、`libraries/` | 校验模型和领域库。通用模式不引入特定场景的词表。 |
@@ -36,6 +38,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 $python = ".\.submint\Scripts\python.exe"
 & $python -m unittest discover -s tests
 & $python app\fast_subtitles.py --help
+& $python app\submint.py --help
 git diff --check
 ```
 

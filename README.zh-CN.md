@@ -2,9 +2,9 @@
 
 [English](README.md) · 简体中文
 
-SubMintAI 是一款 Windows 批量字幕工具。拖入视频或整个文件夹，选择仅原文、原文 + 中文或原文 + 英文，即可生成独立的 ASS、SRT 文件，也可以把字幕作为可开关的轨道封装到新 MKV 中。
+SubMintAI 支持在 Windows、macOS 和 Linux 上生成字幕，可通过桌面应用、命令行或本地 MCP 客户端使用。选择仅原文、原文 + 中文或原文 + 英文，即可生成独立的 ASS、SRT 文件，也可以把字幕作为可开关的轨道封装到新 MKV 中。
 
-[快速开始](#快速开始) · [领域库](#领域库) · [命令行](#命令行) · [反馈问题](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
+[下载 v0.1.0](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0) · [快速开始](#快速开始) · [领域库](#领域库) · [命令行](#命令行) · [MCP](#mcp) · [反馈问题](https://github.com/dakun666/SubMintAI/issues) · [Apache-2.0](LICENSE)
 
 **原文识别在本机运行，中英文翻译和自动校对共用所选的 AI CLI 和模型。** 仅生成原文时无需安装或登录 AI CLI。有现成原文字幕时可以跳过音频提取和语音识别。
 
@@ -20,24 +20,25 @@ SubMintAI 是一款 Windows 批量字幕工具。拖入视频或整个文件夹�
 
 ### 1. 安装并启动
 
-在 Windows 10 或 11 上安装 Git 和 Python 3.10 或 3.11，然后在 PowerShell 中运行以下命令。启动后可在程序内安装 [FFmpeg](#ffmpeg)。
+在 [v0.1.0 发布页](https://github.com/dakun666/SubMintAI/releases/tag/v0.1.0) 下载对应平台的安装包。对照 `SHA256SUMS` 核验压缩包的 SHA-256，然后解压到当前用户可写的目录。运行命令前先进入解压后的 `SubMintAI-0.1.0` 文件夹。
 
-```powershell
-git clone https://github.com/dakun666/SubMintAI.git
-cd SubMintAI
-py -3.11 -m venv .submint
-.\.submint\Scripts\python.exe -m pip install -r requirements.txt
-.\.submint\Scripts\python.exe app\subtitle_gui.py
-```
+| 平台 | 安装包 | 首次安装 | 启动桌面应用 |
+| --- | --- | --- | --- |
+| Windows x64 | `SubMintAI-0.1.0-windows-x64.zip` | 双击 `安装.cmd`，或在 PowerShell 运行 `.\install.cmd` | `Start-GUI.cmd` |
+| macOS，Apple 芯片 | `SubMintAI-0.1.0-macos-arm64.zip` | `install.command` 或 `bash install.sh` | `Start-GUI.command` |
+| macOS，Intel 芯片 | `SubMintAI-0.1.0-macos-x64.zip` | `install.command` 或 `bash install.sh` | `Start-GUI.command` |
+| Linux x86-64 | `SubMintAI-0.1.0-linux-x86_64.tar.gz` | `bash install.sh` | `.submint/bin/submint gui` |
 
-如使用 Python 3.10，请将命令中的 `-3.11` 改为 `-3.10`。后续启动只需在仓库根目录运行最后一行。请把项目放在当前用户可写的目录中，程序会在项目下记录队列和缓存。
+**安装需要联网。** 安装脚本会在项目内创建独立的 `.submint` 环境并下载依赖。优先使用与当前架构匹配的 Python 3.10–3.12。找不到合适的 Python 时，脚本会通过 `uv` 下载 Python 3.11。如果本机没有 `uv`，脚本会先下载并校验它。macOS 和 Linux 在此情况下需要 `curl`、`tar` 和 `sha256sum` 或 `shasum`。不同平台和架构请分别安装。
+
+服务器或无桌面环境可跳过 Qt，只安装[命令行](#命令行)和 [MCP 服务](#mcp)。Windows 运行 `.\install.cmd --cli-only`，macOS 或 Linux 运行 `bash install.sh --cli-only`。以后需要桌面应用时，去掉该参数重新安装即可。通过 Git 获取源码后也可使用相同的终端命令安装，[激活环境](#命令行)后运行 `submint gui`。
 
 右上角「界面语言」默认跟随系统。中文系统使用简体中文，其他系统使用英文。可随时切换为简体中文或 English，设置自动保存，不影响字幕语言。
 
 点击右上角「环境检测」可查看启动时的检测结果、安装说明并重新检测。修改系统 PATH 后请重启程序。
 
 - 提取音频和封装 MKV 需要 FFmpeg。未安装时，已有原文字幕仍可生成外挂文件。
-- CUDA 检测会检查显卡、计算类型和 cuBLAS 12、cuDNN 9 运行库。不可用时自动使用 CPU。实际推理仍取决于模型和可用显存。
+- macOS 使用 CPU 识别语音。Windows 和 Linux 会检查 NVIDIA 显卡、计算类型和 cuBLAS 12、cuDNN 9 运行库。CUDA 不可用时自动使用 CPU。实际推理仍取决于模型和可用显存。
 - AI CLI 仅检查命令是否存在，不检查登录、模型权限和额度。缺少所选 CLI 时无法在线翻译或校对，仍可输出原文、复用缓存或使用全部命中的整句表。
 
 #### FFmpeg
@@ -46,7 +47,7 @@ py -3.11 -m venv .submint
 
 下载约 119 MB，请预留 400 MB 空间。修复时会将项目内的旧版本备份到 `.submint/ffmpeg-backup-<时间戳>/`。
 
-如需手动安装，请解压 Windows 版 FFmpeg，将完整的 `bin` 目录加入 `PATH`，重启程序后查看「环境检测」结果。
+手动安装时，请确保能从 `PATH` 找到 `ffmpeg` 和 `ffprobe`。Windows 可将解压后的 `bin` 目录加入 `PATH`。已安装 Homebrew 的 macOS 可运行 `brew install ffmpeg`。Linux 使用发行版的软件包管理器，例如 Debian 或 Ubuntu 上的 `apt install ffmpeg`。重启程序后查看「环境检测」结果。
 
 #### 可选的 NVIDIA GPU 运行库
 
@@ -56,6 +57,8 @@ py -3.11 -m venv .submint
 
 如果其他位置已有兼容的 DLL，可将 `SUBTITLE_CUDA_DIR` 指向该目录并重启程序。自定义路径优先，下载器不会覆盖已有目录或替换自定义路径。
 
+Linux 用户可按照 [faster-whisper GPU 安装说明](https://github.com/SYSTRAN/faster-whisper#gpu)配置运行库。通过 pip 安装时，启动程序前要将 cuBLAS 和 cuDNN 的库目录加入 `LD_LIBRARY_PATH`。
+
 ### 2. 选择字幕来源
 
 | 你手上的素材 | 操作 |
@@ -64,7 +67,7 @@ py -3.11 -m venv .submint
 | 视频和原文字幕 | 选中视频，点击「指定原文字幕」，选择 UTF-8 编码的 SRT 或 ASS。程序直接读取字幕文本和时间轴，导出时重新应用样式。 |
 | 需要翻译 | 选择双语字幕，并配置[一种 AI CLI](#翻译和自动校对)。 |
 
-**仓库不附带模型，也没有预选型号。** 只有点击「下载模型」并选择型号后，程序才从 Hugging Face 下载对应的多语言模型。可选 tiny、base、small、medium、large-v2、large-v3 和 large-v3-turbo。下载窗口按字节统计进度，以 MB 显示所有模型文件的已下载量和总大小。模型保存到本机 `models/downloads/<型号>/`，校验成功后自动选中，该目录已被 Git 忽略。
+**安装包不附带模型，也没有预选型号。** 在桌面应用中点击「下载模型」，从 tiny、base、small、medium、large-v2、large-v3 和 large-v3-turbo 中选择。程序从 Hugging Face 下载对应的多语言模型，按字节统计进度，以 MB 显示所有模型文件的已下载量和总大小。模型保存到本机 `models/downloads/<型号>/`，校验成功后自动选中。
 
 **手动导入**需要使用 CTranslate2 格式的 Whisper 模型，例如 [faster-whisper-small](https://huggingface.co/Systran/faster-whisper-small)。下载完整的多语言模型目录，保留 `model.bin`、`config.json`、`tokenizer.json` 以及随附词表和配置。不能直接导入 GGUF 或原版 Whisper 的 `.pt` 文件。
 
@@ -74,9 +77,9 @@ py -3.11 -m venv .submint
 
 #### 翻译和自动校对
 
-**只有选择「原文 + 中文」或「原文 + 英文」时，才会显示「AI CLI」和「AI 模型」。** 安装下表中的一种工具，登录或配置模型服务，确保 Windows 能在 `PATH` 中找到对应命令。翻译和自动校对可能消耗账号额度。
+**只有选择「原文 + 中文」或「原文 + 英文」时，才会显示「AI CLI」和「AI 模型」。** 安装下表中的一种工具，登录或配置模型服务，确保 SubMintAI 能从 `PATH` 找到对应命令。翻译和自动校对可能消耗账号额度。
 
-| AI CLI | Windows 命令 | `--ai-cli` 参数值 |
+| AI CLI | 命令 | `--ai-cli` 参数值 |
 | --- | --- | --- |
 | [Codex CLI](https://developers.openai.com/codex/cli/)（默认） | `codex`，需支持 `codex exec` | `codex` |
 | [Claude Code](https://code.claude.com/docs/en/setup) | `claude` | `claude` |
@@ -166,30 +169,57 @@ py -3.11 -m venv .submint
 
 ## 命令行
 
-以下示例均在仓库根目录运行。将示例路径替换为本地素材路径。
+每次新开终端后，先进入安装目录并激活环境。也可以直接把示例中的 `submint` 换成下表的启动命令。
 
-```powershell
-$python = ".\.submint\Scripts\python.exe"
+| 终端 | 激活环境 | 不激活时的启动命令 |
+| --- | --- | --- |
+| Windows PowerShell | `.\.submint\Scripts\Activate.ps1` | `.\.submint\Scripts\submint.cmd` |
+| macOS/Linux Bash 或 Zsh | `source .submint/bin/activate` | `.submint/bin/submint` |
 
-# 仅输出日语原文 SRT，指定本地模型
-& $python app\fast_subtitles.py lesson.mp4 --output out --source-language ja --language en --model-dir models\downloads\small --format srt
+命令行以 UTF-8 JSON Lines 逐行输出任务进度和结果。先运行 `submint doctor` 检查依赖。完整安装后可用 `submint gui --ui-language zh` 启动中文界面，也可选 `en` 或 `auto`。
 
-# 使用现有英文字幕生成原文 + 中文双语 ASS
-& $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.en.srt --source-language en --language bilingual --format ass
+### 处理视频或文件夹
 
-# 使用上方示例领域库，生成内挂原文 + 中文字幕的 MKV
-& $python app\fast_subtitles.py station.mp4 --output out --source-language en --language bilingual --model-dir models\downloads\medium --library station.json --delivery mkv
+下面的例子只需要视频和已有的原文字幕，跳过识别和翻译。请将示例路径替换为自己的文件。
 
-# 使用现有日语字幕和 Claude Code 生成原文 + 英文 SRT
-& $python app\fast_subtitles.py talk.mp4 --output out --source-subtitles talk.ja.srt --source-language ja --language bilingual-en --format srt --ai-cli claude
-
-# 查看全部选项
-& $python app\fast_subtitles.py --help
+```sh
+submint run talk.mp4 --source-subtitles talk.en.srt --output out --format srt
+submint run --help
 ```
 
-`--source-language` 指定源语言。出于兼容性，`--language en` 表示「仅原文」，不要求原文为英语。自定义领域库使用 `--library path\to\library.json`。
+如果需要识别语音，请先安装 FFmpeg 并选择识别模型。以下命令下载多语言 small 模型、列出已登记的模型，再递归处理整个文件夹。省略 `--output` 时，结果保存在各视频旁。
 
-[`--ai-cli` 可选值](#翻译和自动校对)见上表，默认使用 `codex`。省略 `--ai-model` 时使用所选 CLI 的默认模型。例如，在双语命令末尾加上 `--ai-cli gemini --ai-model flash` 可选择 Gemini CLI 和 Flash 模型。请使用所选 CLI 和账号支持的模型 ID。`--model-dir` 只指定本地识别模型。
+```sh
+submint models download small
+submint models list
+submint run videos --model small --source-language ja --format srt --output out
+```
+
+可用 `submint models import PATH` 或 `submint glossaries import PATH` 登记本地模型目录或领域库 JSON 文件。返回的名称可用于 `--model` 或 `--glossary`。运行 `submint glossaries list` 可查看领域库名称。如需直接指定路径，改用 `--model-dir` 或 `--library`，同一项只选名称或路径之一。
+
+生成双语字幕前先配置[一种 AI CLI](#翻译和自动校对)。这些任务可能将字幕文本发送给相应服务。下面第二个生成命令使用[示例领域库](#领域库)，输出带双语字幕的新 MKV。
+
+```sh
+submint ai-models claude
+submint run talk.mp4 --source-subtitles talk.ja.srt --source-language ja --language bilingual-en --ai-cli claude --format srt
+submint run station.mp4 --model small --source-language en --language bilingual --library station.json --delivery mkv
+```
+
+`--source-language` 指定源语言。出于兼容性，`--language en` 始终表示**仅原文**。翻译工具默认为 Codex，`--ai-model` 可指定模型 ID，省略时使用所选 CLI 的默认模型。例如 `--ai-cli gemini --ai-model flash` 选择 Gemini 的 Flash 别名。有桌面环境时，可用 `submint open-output out` 打开已有输出目录。
+
+**Windows x64** 可运行 `submint install ffmpeg` 安装或修复项目内的 FFmpeg。需要 GPU 加速时，先阅读 [NVIDIA 软件包及许可条款](#可选的-nvidia-gpu-运行库)，同意后再运行 `submint install cuda --accept-nvidia-license`。
+
+### 管理持久化队列
+
+```sh
+submint queue --name lessons add videos --model small --format srt
+submint queue --name lessons list
+submint queue --name lessons run
+```
+
+队列运行时，在另一个终端执行 `submint queue --name lessons pause` 请求暂停。等待运行命令退出后，用 `submint queue --name lessons resume` 继续，已完成项会跳过。省略 `--name` 时使用 `default` 队列。
+
+队列序号从 1 开始。在 `submint queue --name lessons` 后加 `move 2 1` 可将第 2 项移到第 1 位，`source 1 lesson.srt` 为第 1 项指定原文字幕，`source 1` 恢复自动匹配。`remove 1` 和 `clear` 只移除队列记录。命令行队列和已登记路径保存在 `control/cli/`，与桌面队列分开。
 
 ### 可选环境变量
 
@@ -199,7 +229,47 @@ $python = ".\.submint\Scripts\python.exe"
 | `SUBTITLE_CUDA_DIR` | 包含兼容 CUDA 运行库的目录。识别优先使用可用的 CUDA 设备，无可用设备时使用 CPU。 |
 | `PYVIDEOTRANS_HOME` | 可选的 pyVideoTrans 根目录，可从其 `ffmpeg/` 子目录读取工具。直接使用系统 `PATH` 时无需设置。 |
 
+## MCP
+
+在 MCP 客户端中配置本地 stdio 服务。每个连接同一时间只能处理一个视频。将 `--root` 指向已有的媒体文件夹，只让客户端访问需要处理的素材。以下示例适用于使用 `mcpServers` 配置的客户端，请将路径替换为本机绝对路径。
+
+```json
+{
+  "mcpServers": {
+    "submint": {
+      "command": "/absolute/SubMintAI-0.1.0/.submint/bin/python",
+      "args": [
+        "/absolute/SubMintAI-0.1.0/app/submint.py",
+        "mcp", "--root", "/absolute/media"
+      ]
+    }
+  }
+}
+```
+
+Windows 上将 `command` 改为 `C:/SubMintAI-0.1.0/.submint/Scripts/python.exe`，首个参数改为 `C:/SubMintAI-0.1.0/app/submint.py`，媒体目录可用 `D:/Media`。无需在终端激活环境。
+
+示例只允许输出原文。没有原文字幕时，给 `args` 添加 `--model-dir` 和本地 Whisper 模型目录的绝对路径。也可添加 `--library` 和领域库文件的绝对路径。每个选项及其值各占一个数组元素。
+
+**默认关闭翻译。** 如允许服务发送字幕文本进行翻译和校对，可添加 `--allow-translation`。还可通过 `--ai-cli codex` 和 `--ai-model MODEL` 指定工具和可用模型 ID。这些配置对整个连接生效。
+
+| 工具 | 用法 |
+| --- | --- |
+| `generate` | 启动任务。只有 `video` 必填，可选 `source_subtitles`、`output`（目录）、`format`（`ass` 或 `srt`）、`delivery`（`standalone` 或 `mkv`）、`source_language`、`language`。路径相对于媒体根目录。 |
+| `status` | 查询进度和最终输出路径。 |
+| `pause` | 请求暂停，等待 `status` 返回 `paused`。 |
+| `resume` | 在当前连接中继续暂停的任务或重试失败的任务。 |
+
+例如，调用 `generate` 时传入 `{"video":"talk.mp4","source_subtitles":"talk.en.srt","format":"srt","output":"out"}`。`language` 默认为 `en`（仅原文），允许翻译后可选 `bilingual` 添加中文或 `bilingual-en` 添加英文。任务运行期间请保持连接。
+
 ## 开发与反馈
+
+以下命令需要在 Git 源码仓库中运行。请先完成完整安装、激活环境并确认 FFmpeg 可用。自动测试使用本地测试数据，无需下载模型或调用真实翻译服务。打包脚本读取 `HEAD` 已提交的文件，在 `dist/` 下生成四个平台的安装包。
+
+```sh
+python -m unittest discover -s tests
+python scripts/package_release.py --ref HEAD --version 0.1.0
+```
 
 可选的 Windows 启动器会从仓库根目录的 `.submint` 启动 GUI。在有 .NET Framework C# 编译器的 Windows 系统上，可以在仓库根目录编译。
 
@@ -207,13 +277,7 @@ $python = ".\.submint\Scripts\python.exe"
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /win32icon:app\SubMintAI.ico /out:SubMintAI.exe app\SubMintAI.cs
 ```
 
-运行自动测试需要 FFmpeg，无需下载识别模型或调用真实翻译服务。
-
-```powershell
-.\.submint\Scripts\python.exe -m unittest discover -s tests
-```
-
-开发前请阅读 [AGENTS.md](AGENTS.md)。提交 [Issue](https://github.com/dakun666/SubMintAI/issues) 时，请说明 Windows 和 Python 版本、所选模型、复现步骤和失败阶段。
+开发前请阅读源码仓库中的 [AGENTS.md](AGENTS.md)。提交 [Issue](https://github.com/dakun666/SubMintAI/issues) 时，请说明操作系统、处理器架构、Python 版本、所选模型、复现步骤和失败阶段。
 
 ## 许可证
 
