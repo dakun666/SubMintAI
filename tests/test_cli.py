@@ -9,6 +9,9 @@ import time
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+from subtitle_paths import FF, PROBE
+
 
 class CommandLine(unittest.TestCase):
     def setUp(self):
@@ -43,6 +46,82 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(self.cli(*opts)['stage'], '已跳过')
         self.assertIn('error', self.cli(*opts, '--source-subtitles', 'sample.srt', code=1))
 
+    def test_job_options_round_trip(self):
+        result = self.cli('run', 'media/a clip.mp4', '--source-subtitles', 'sample.srt',
+                          '--font=--format', '--margin', '0')
+        output = Path(result['output']).read_text('utf8')
+        self.assertIn('Style: Default,--format,', output)
+        self.assertIn('Hello', output)
+
+    def test_track_listing_and_overrides(self):
+        video = self.media / 'tracks.mkv'
+        subprocess.run([FF, '-v', 'error', '-f', 'lavfi', '-i', 'color=size=160x90:duration=2',
+                        '-i', self.source, '-map', '0:v', '-map', '1:s', '-c:v', 'mpeg4', '-c:s', 'copy',
+                        '-metadata:s:s:0', 'language=eng', '-metadata:s:s:0', 'title=English', video], check=True)
+        self.env.update(PYVIDEOTRANS_HOME='', SUBMINT_MEDIA_ROOT=str(self.media.resolve()),
+                        PATH=os.pathsep.join([str(FF.parent), str(PROBE.parent), os.environ['PATH']]))
+        track, = self.cli('tracks', video)['tracks']
+        self.assertEqual((track['index'], track['language'], track['title'], track['supported']),
+                         (1, 'en', 'English', True))
+        video.with_suffix('.en.srt').write_text(self.source.read_text('utf8').replace('Hello', 'Sidecar'), 'utf8')
+        self.cli('queue', 'add', video, '--format', 'srt', '--subtitle-track', '1')
+        result = self.cli('queue', 'run')
+        self.assertIn('Hello', Path(result['output']).read_text('utf8'))
+        self.cli('queue', 'source', '1', '--transcribe')
+        self.cli('queue', 'run', code=1)  # No speech model, even though both subtitle sources exist.
+        self.cli('queue', 'source', '1')
+        result = self.cli('queue', 'resume')
+        self.assertIn('Sidecar', Path(result['output']).read_text('utf8'))
+        self.env['SUBMINT_MEDIA_ROOT'] = str(self.app)
+        self.assertIn('outside', self.cli('tracks', video, code=1)['error'])
+
+    def test_source_selection_validation_and_zero_index(self):
+        self.assertIn('one video', self.cli('run', 'media', '--subtitle-track', '0', code=1)['error'])
+        self.cli('queue', 'add', 'media/a clip.mp4', '--source-subtitles', 'sample.srt')
+        for args, expected in [
+                (('--subtitle-track', '0'), (None, 0, False)),
+                (('sample.srt',), (str(self.source.resolve()), None, False)),
+                (('--transcribe',), (None, None, True)),
+                ((), (None, None, False))]:
+            options = self.cli('queue', 'source', '1', *args)['jobs'][0]['options']
+            self.assertEqual((options['english'], options['subtitle_track'], options['transcribe']), expected)
+        for args in [('run', 'media', '--subtitle-track', '-1'),
+                     ('run', 'media', '--subtitle-track', '0', '--transcribe'),
+                     ('queue', 'source', '1', 'sample.srt', '--subtitle-track', '0')]:
+            result = subprocess.run([*self.cmd, *args], cwd=self.root, env=self.env, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b'--subtitle-track', result.stderr)
+
+    def test_language_selection_validation_and_queue(self):
+        job, = self.cli('queue', 'add', 'media/a clip.mp4', '--languages', 'zho, eng')['jobs']
+        self.assertEqual(job['options']['languages'], 'zh,en')
+        self.assertIsNone(job['options']['language'])
+        invalid = [('',), ('source,',), ('en,,zh',), ('source,zh,en',), ('source,source',),
+                   ('en,eng',), ('chi,zh',), ('unknown',), ('zz',), ('en', '--language', 'en')]
+        for args in invalid:
+            with self.subTest(args=args):
+                result = subprocess.run([*self.cmd, 'run', 'media', '--languages', *args], cwd=self.root,
+                                        env=self.env, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b'--languages', result.stderr)
+
+    def test_translation_only_and_line_order(self):
+        self.env['PATH'] = ''
+        self.source.write_text('1\n00:00:00,000 --> 00:00:01,000\nBonjour\n', 'utf8')
+        (self.root/'english.json').write_text(json.dumps(
+            dict(name='Greeting', language='en', phrases={'Bonjour': 'Hello'})), 'utf8')
+        opts = ('run', 'media/a clip.mp4', '--source-subtitles', 'sample.srt', '--source-language', 'fr',
+                '--library', 'english.json', '--format', 'srt')
+        for fields, suffix, expected in [('eng', 'translated-en', 'Hello'), ('source,en', 'en-fr', 'Bonjour\nHello'),
+                                         ('en,source', 'en-source', 'Hello\nBonjour')]:
+            with self.subTest(fields=fields):
+                event = self.cli(*opts, '--languages', fields)
+                output = Path(event['output'])
+                self.assertEqual(output.name, f'a clip.{suffix}.srt')
+                self.assertEqual(output.read_text('utf8').strip().splitlines()[2:], expected.splitlines())
+        self.assertFalse((self.media/'a clip.en.srt').exists())
+        self.assertEqual(self.cli(*opts, '--languages', 'en')['stage'], '已跳过')
+
     def test_skill_install_and_export(self):
         shutil.copytree(Path(__file__).resolve().parents[1]/'skills', self.root/'skills')
         self.env.update(HOME=str(self.root), USERPROFILE=str(self.root))
@@ -52,7 +131,13 @@ class CommandLine(unittest.TestCase):
             skill = self.root/directory/'submint/SKILL.md'
             self.assertEqual(Path(result['path']), skill.resolve())
             self.assertEqual(result, self.cli('skill', 'install', *options))
-        prefix = json.loads(skill.read_text('utf8').split('```json')[1].split('```')[0])
+        guide = skill.read_text('utf8')
+        self.assertIn('--languages zh', guide)
+        self.assertIn('--languages zh,en', guide)
+        self.assertIn('submint tracks VIDEO', guide)
+        self.assertIn('--subtitle-track INDEX', guide)
+        self.assertIn('--transcribe', guide)
+        prefix = json.loads(guide.split('```json')[1].split('```')[0])
         output = subprocess.check_output([*prefix, 'run', self.media/'a clip.mp4', '--source-subtitles',
                                           self.source, '--format', 'srt'], cwd=self.media, env=self.env,
                                          encoding='utf8', timeout=30)
@@ -60,6 +145,12 @@ class CommandLine(unittest.TestCase):
         skill.write_text('custom', encoding='utf8')
         self.assertIn('error', self.cli('skill', 'install', *options, code=1))
         self.assertEqual(skill.read_text('utf8'), 'custom')
+
+    def test_media_root_rejects_explicit_outside_source(self):
+        self.env['SUBMINT_MEDIA_ROOT'] = str(self.media)
+        result = self.cli('run', 'media/a clip.mp4', '--source-subtitles', self.source,
+                          '--languages', 'zh', code=1)
+        self.assertIn('outside', result['message'])
 
     def test_media_root_checks_implicit_sidecar(self):
         self.env['SUBMINT_MEDIA_ROOT'] = str(self.media)
@@ -124,9 +215,9 @@ class CommandLine(unittest.TestCase):
         self.assertIn('error', self.cli('queue','--name','../other','list',code=1))
 
     def test_pause_while_worker_silent(self):
-        (self.app/'fast_subtitles.py').rename(self.app/'engine.py')
         (self.app/'fast_subtitles.py').write_text(
-            'from engine import add_options\nif __name__ == "__main__":\n import time\n time.sleep(25)\n', encoding='utf8')
+            'if __name__ != "__main__": raise AssertionError("Queue commands imported the worker")\n'
+            'import time\ntime.sleep(25)\n', encoding='utf8')
         self.cli('queue','add','media')
         with subprocess.Popen([*self.cmd,'queue','run'], cwd=self.root, env=self.env) as runner:
             try:

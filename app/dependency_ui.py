@@ -6,7 +6,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QTimer
+from PySide6.QtCore import QProcess, Qt, QTimer, Signal
 from PySide6.QtWidgets import QDialog, QGridLayout, QLabel, QMessageBox, QPushButton
 
 from ai_cli import PROVIDERS
@@ -22,7 +22,7 @@ SETUP_URLS = {
     'deepseek': 'https://github.com/deepseek-ai/deepseek-harness',
 }
 TOOLS = {
-    'ffmpeg': ('FFmpeg', 'https://ffmpeg.org/download.html'),
+    'ffmpeg': ('FFmpeg + ffprobe', 'https://ffmpeg.org/download.html'),
     'cuda': ('CUDA', 'https://github.com/SYSTRAN/faster-whisper#gpu'),
     'whisper_cpp': ('whisper.cpp', 'https://github.com/ggml-org/whisper.cpp'),
     **{key: (name, SETUP_URLS[key]) for key, name in PROVIDERS.items()},
@@ -32,6 +32,8 @@ INSTALL_FFMPEG, INSTALL_CUDA, INSTALL_CPP = 2, 3, 4
 
 
 class Dependencies(QPushButton):
+    changed = Signal()
+
     def __init__(self, window, python):
         super().__init__(window)
         self.owner = window
@@ -54,6 +56,7 @@ class Dependencies(QPushButton):
         self.worker.start(self.python, ['-B', str(Path(__file__).with_name('dependency_check.py'))])
         self.render()
         self.owner.refresh()
+        self.changed.emit()
 
     def error(self, error):
         if error == QProcess.FailedToStart:
@@ -75,11 +78,9 @@ class Dependencies(QPushButton):
         self.results = data
         gpus = data.get('gpus', [])
         self.gpus = [key for key in ('nvidia', 'amd', 'apple') if key in gpus] if isinstance(gpus, list) else []
-        w = self.owner
-        item = w.delivery.model().item(w.delivery.findData('mkv'))
-        item.setEnabled(not self.media_missing())
         self.model_changed()
-        w.refresh()
+        self.owner.refresh()
+        self.changed.emit()
 
     def model_changed(self):
         w = self.owner
@@ -108,14 +109,14 @@ class Dependencies(QPushButton):
         self.setEnabled(not busy)
         selected = self.owner.ai_cli.currentData()
         self.owner.show_model_hints(self.gpus)
-        speech = self.results.get('whisper_cpp') if self.ggml else self.show_cuda() and self.results.get('cuda')
-        count = sum((self.media_missing(), bool(speech), bool(self.results.get(selected))))
+        count = sum((self.media_missing(), self.ggml and bool(self.results.get('whisper_cpp')),
+                     bool(self.owner.targets) and bool(self.results.get(selected))))
         if busy:
             text = t('检测环境中…', 'Checking…')
         elif count:
             text = t(f'环境检测 · {count} 项不可用', f'Dependencies · {count} unavailable')
         else:
-            text = t('环境检测', 'Dependencies') if not self.results else t('环境正常', 'Selected tools ready')
+            text = t('环境检测', 'Dependencies')
         self.setText(text)
         self.setStyleSheet('color: #a34208; border-color: #c97d30' if count else '')
         self.setToolTip(t('查看组件状态与安装说明', 'View status and installation help'))
@@ -123,16 +124,18 @@ class Dependencies(QPushButton):
     def details(self):
         w = self.owner
         t = w.t
-        dialog = QDialog(w)
+        parent = w.guide or w
+        dialog = QDialog(parent)
         dialog.setWindowTitle(t('环境检测与安装', 'Dependencies and setup'))
         grid = QGridLayout(dialog)
+        grid.setContentsMargins(22, 20, 22, 20)
         grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(8)
+        grid.setVerticalSpacing(12)
         windows_x64 = sysconfig.get_platform() == 'win-amd64'
         machine = platform.machine().lower()
         metal = sys.platform == 'darwin' and machine == 'arm64'
         vulkan = windows_x64 or (sys.platform.startswith('linux') and machine in ('x86_64', 'amd64'))
-        build_cpp = (metal or vulkan) and (not self.gpus or self.ggml or 'amd' in self.gpus or metal)
+        build_cpp = metal or (vulkan and (not self.gpus or self.ggml or w.guide is not None or 'amd' in self.gpus))
         cmake = '<a href="https://cmake.org/download/">CMake 3.24+</a>'
         if metal:
             tools = '<a href="https://developer.apple.com/documentation/xcode/installing-the-command-line-tools">Xcode Command Line Tools</a>'
@@ -140,6 +143,10 @@ class Dependencies(QPushButton):
             compiler = ('<a href="https://visualstudio.microsoft.com/visual-cpp-build-tools/">Visual Studio C++</a>'
                         if windows_x64 else 'build-essential')
             tools = compiler + ', <a href="https://vulkan.lunarg.com/sdk/home">Vulkan SDK</a> (glslc, SPIRV-Headers)'
+            tools += t(' 和支持 Vulkan 的驱动', ' and a Vulkan driver')
+        acceleration = t('实际加速方式见任务中的语音识别步骤。', 'Check the transcription step for the actual GPU backend.')
+        selected = w.ai_cli.currentData()
+        translating = bool(w.targets)
         for i, (key, (name, url)) in enumerate(TOOLS.items()):
             if key == 'cuda' and not self.show_cuda():
                 grid.addWidget(QLabel('faster-whisper'), i, 0)
@@ -152,20 +159,27 @@ class Dependencies(QPushButton):
             if key == 'ffmpeg' and self.media_missing():
                 reason = 'unavailable'
                 status = t('需安装或修复', 'Install or repair')
-            if key == 'cuda' and reason == '':
-                status = t('可用，无需下载', 'Ready, no download needed')
             if key == 'whisper_cpp':
                 if self.ggml:
                     name += t('（已选）', ' (selected)')
                 status = {'': t('命令可用', 'CLI ready'), 'missing': t('未安装', 'Missing')}.get(
                     reason, t('命令不可用', 'CLI unavailable'))
+            if key in PROVIDERS and reason == '':
+                status = t('已找到命令', 'Command found')
             label = QLabel(status)
-            if key == 'whisper_cpp' and reason and not self.ggml:
-                label.setStyleSheet('color: #56667b')
-            else:
-                label.setStyleSheet('color: #a34208' if reason else 'color: #126043')
-            if key == w.ai_cli.currentData():
+            if key == 'cuda':
+                hint = t('CUDA 需要 NVIDIA 驱动、cuBLAS 12 和 cuDNN 9。', 'CUDA needs an NVIDIA driver, cuBLAS 12 and cuDNN 9. ')
+                label.setToolTip(status + '\n' + hint + acceleration)
+                if reason:
+                    label.setText(t('暂用 CPU', 'CPU fallback'))
+            elif key == 'whisper_cpp':
+                label.setToolTip(acceleration)
+            elif key in PROVIDERS:
+                label.setToolTip(t('仅检测命令，登录和额度请在工具中确认。', 'Command check only. Verify sign-in and quota in the tool.'))
+            if key == selected:
                 name += t('（已选）', ' (selected)')
+            required = key == 'ffmpeg' or (key == 'whisper_cpp' and self.ggml) or (key == selected and translating)
+            label.setObjectName('ready' if not reason else 'warning' if required else 'hint')
             grid.addWidget(QLabel(name), i, 0)
             grid.addWidget(label, i, 1)
             if key == 'whisper_cpp' and reason and build_cpp:
@@ -173,46 +187,22 @@ class Dependencies(QPushButton):
                 install = QPushButton(t(f'编译 {api} 版', f'Build for {api}'))
                 install.setEnabled(w.current is None)
                 install.setAutoDefault(False)
+                install.setToolTip(f'{cmake}, {tools}')
                 install.clicked.connect(lambda: dialog.done(INSTALL_CPP))
                 grid.addWidget(install, i, 2)
                 continue
-            link = QLabel(f'<a href="{url}">'+t('安装说明', 'Setup guide')+'</a>')
+            link = QLabel(f'<a style="color:#006d5b" href="{url}">' + t('安装说明', 'Setup guide') + '</a>')
+            link.setTextInteractionFlags(Qt.TextBrowserInteraction)
             link.setOpenExternalLinks(True)
             grid.addWidget(link, i, 2)
-        notes = []
-        if 'nvidia' in self.gpus:
-            notes.append(t('检测到 NVIDIA。建议在「下载模型」选择 small 等 CTranslate2 模型。',
-                           'NVIDIA detected. Choose a CTranslate2 model such as small under Download model.'))
-        if 'amd' in self.gpus or 'apple' in self.gpus:
-            vendor, api = ('Apple', 'Metal') if 'apple' in self.gpus else ('AMD', 'Vulkan')
-            notes.append(t(f'检测到 {vendor}。建议使用 {api}，在「下载模型」选择 ggml-small 等 whisper.cpp 模型。',
-                           f'{vendor} detected. For {api}, choose a whisper.cpp model such as ggml-small under Download model.'))
-        if not self.gpus:
-            notes.append(t('未识别到支持的 GPU。可使用 CPU，或按实际硬件手动选择模型和运行库。',
-                           'No supported GPU detected. Use the CPU or choose a model and runtime manually.'))
-        if self.results.get('whisper_cpp') and build_cpp:
-            notes.append(t(f'编译 whisper.cpp 需要 {cmake}、{tools}。', f'Building whisper.cpp requires {cmake} and {tools}.'))
-            if vulkan:
-                notes.append(t('请先安装支持 Vulkan 的显卡驱动。', 'Install a Vulkan-capable graphics driver first.'))
-        notes.append(t('提取音频和内挂 MKV 需要 FFmpeg。已有原文字幕仍可导出外挂文件。',
-                       'FFmpeg is needed for audio extraction and MKV output. Existing subtitles can still be exported.'))
-        if sys.platform == 'darwin':
-            notes.append(t('可通过 Homebrew 运行 brew install ffmpeg。faster-whisper 使用 CPU。',
-                           'Install FFmpeg with Homebrew using brew install ffmpeg. faster-whisper uses the CPU.'))
-        elif sys.platform.startswith('linux'):
-            notes.append(t('请用发行版的软件包管理器安装 FFmpeg，并确保命令可通过 PATH 找到。',
-                           'Install FFmpeg with your distribution’s package manager and make sure it is on PATH.'))
-        if self.show_cuda() and self.results.get('cuda'):
-            notes.append(t('faster-whisper 需要 NVIDIA 驱动、CUDA 12 的 cuBLAS 和 cuDNN 9 才能使用 CUDA，否则使用 CPU。',
-                           'faster-whisper uses CUDA with an NVIDIA driver, cuBLAS 12 and cuDNN 9. Otherwise it uses the CPU.'))
-        notes.append(t('命令检测无法确认实际 GPU 加速。请查看语音识别步骤的运行信息。',
-                       'The CLI check does not verify GPU acceleration. Check the transcription step during a job.'))
-        notes.append(t('翻译和校对只需安装并配置所选的 AI 命令行工具。仅检查命令是否存在，不验证账号或额度。',
-                       'Install and configure the selected AI CLI for translation and review. Only command availability is checked.'))
-        notes.append(t('修改系统环境变量后请重启程序。其他安装完成后可重新检测。',
-                       'Restart after changing environment variables. Otherwise, recheck after installation.'))
-        note = QLabel('<br>'.join('• ' + text for text in notes))
-        note.setOpenExternalLinks(True)
+        help_text = t('修改 PATH 后请重启应用。', 'Restart after changing PATH.')
+        if self.media_missing() and not windows_x64:
+            command = ('brew install ffmpeg' if sys.platform == 'darwin' else
+                       t('使用系统包管理器安装，例如 apt install ffmpeg', 'Use your package manager, e.g. apt install ffmpeg'))
+            help_text = command + '\n' + help_text
+        note = QLabel(help_text)
+        note.setObjectName('hint')
+        note.setTextInteractionFlags(Qt.TextSelectableByMouse)
         note.setWordWrap(True)
         note.setMinimumWidth(500)
         grid.addWidget(note, len(TOOLS), 0, 1, 3)
@@ -229,15 +219,17 @@ class Dependencies(QPushButton):
             download.clicked.connect(lambda: dialog.done(INSTALL_CUDA))
             grid.addWidget(download, len(TOOLS) + 1, 1)
         retry = QPushButton(t('重新检测', 'Recheck'))
+        retry.setDefault(True)
         retry.clicked.connect(dialog.accept)
         grid.addWidget(retry, len(TOOLS) + 1, 2)
         result = dialog.exec()
+        dialog.deleteLater()
         if result == QDialog.Accepted:
             self.scan()
         elif result == INSTALL_CPP and w.current is None:
             question = t(f'下载并在本机编译 whisper.cpp？需要 {cmake}、{tools} 和至少 2 GB 可用空间，可能耗时几分钟。',
                          f'Download and build whisper.cpp locally? This needs {cmake}, {tools} and at least 2 GB of free space. It may take several minutes.')
-            if QMessageBox.question(w, 'whisper.cpp', question, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            if QMessageBox.question(parent, 'whisper.cpp', question, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
                 w.install_whisper_cpp()
         elif result == INSTALL_FFMPEG and w.current is None and self.media_missing():
             w.download_ffmpeg()
@@ -246,7 +238,7 @@ class Dependencies(QPushButton):
                 '将从 PyPI 下载 NVIDIA 运行库并安装到 .submint/cuda-runtime。下载量约 1.13 GB，至少需要 3 GB 可用空间。',
                 'Download NVIDIA libraries from PyPI into .submint/cuda-runtime? The download is about 1.13 GB '
                 'and requires at least 3 GB of free space.'),
-                QMessageBox.Yes | QMessageBox.No, w)
+                QMessageBox.Yes | QMessageBox.No, parent)
             packages = ('nvidia-cuda-runtime-cu12', 'nvidia-cublas-cu12', 'nvidia-cudnn-cu12')
             confirm.setInformativeText(t('请阅读并同意以下软件包的 NVIDIA 许可条款。',
                                          'Please review and accept the NVIDIA license terms for these packages.')

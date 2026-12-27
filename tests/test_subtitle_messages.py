@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
-from subtitle_messages import english_message
+from subtitle_messages import chinese_message, english_message
 
 
 class MessageTests(unittest.TestCase):
@@ -12,6 +12,15 @@ class MessageTests(unittest.TestCase):
         self.assertIn('source only', english_message('原文与译文语言相同，仅导出原文'))
         self.assertEqual(english_message('0:00:12 / 0:01:15 · 20 条 · 已译 4 / 20 条 · 复用 2 条'),
                          '0:00:12 / 0:01:15 · Cues: 20 · Translated: 4 / 20 · Reused: 2')
+
+    def test_review_languages(self):
+        self.assertEqual(english_message('Proofread · ZH'), 'Proofread Chinese')
+        self.assertEqual(chinese_message('Proofread · EN'), '校对 · 英语')
+
+    def test_embedded_subtitles(self):
+        self.assertEqual(english_message('提取内挂字幕'), 'Extract embedded subtitles')
+        self.assertIn('another track', english_message('指定的内挂字幕轨不存在，请重新选择'))
+        self.assertIn('transcribe', english_message('内挂字幕提取失败，请切换字幕轨或使用语音识别'))
 
     def test_diagnostics(self):
         self.assertEqual(english_message('翻译第 6 条起失败，已保留进度。没有英文译文'),

@@ -60,15 +60,32 @@ class DependencyGates(unittest.TestCase):
         w = self.w
         w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
         w.dependencies.apply(dict.fromkeys(CHECKS, '') | dict(claude='missing', gemini='missing', deepseek='missing'))
-        self.assertEqual(w.dependencies.text(), 'Selected tools ready')
+        self.assertEqual(w.dependencies.text(), 'Dependencies')
         w.ai_cli.setCurrentIndex(w.ai_cli.findData('deepseek'))
+        self.assertEqual(w.dependencies.text(), 'Dependencies')
+        w.language.choices['zh'].trigger()
         self.assertEqual(w.dependencies.text(), 'Dependencies · 1 unavailable')
         with patch.object(QDialog, 'exec', return_value=QDialog.Rejected):
             w.dependencies.details()
         layout = next(d.layout() for d in w.findChildren(QDialog) if d.windowTitle() == 'Dependencies and setup')
         labels = [layout.itemAtPosition(i, 0).widget().text() for i in range(len(TOOLS))]
-        self.assertCountEqual(labels, ['FFmpeg', 'CUDA', 'whisper.cpp', 'Codex CLI', 'Claude Code',
+        self.assertCountEqual(labels, ['FFmpeg + ffprobe', 'CUDA', 'whisper.cpp', 'Codex CLI', 'Claude Code',
                                        'Gemini CLI', 'Cursor CLI', 'OpenCode', 'DeepSeek Harness (selected)'])
+        self.assertEqual(layout.itemAtPosition(3, 1).widget().text(), 'Command found')
+        self.assertIn('quota', layout.itemAtPosition(3, 1).widget().toolTip())
+        w.language.choices['zh'].trigger()
+        self.assertEqual(w.dependencies.text(), 'Dependencies')
+
+    def test_scan_notifies_setup_on_start_and_finish(self):
+        deps = self.w.dependencies
+        changes = []
+        deps.changed.connect(lambda: changes.append(deps.media_missing()))
+        result = dict.fromkeys(CHECKS, '') | dict(ffprobe='missing')
+        with patch.object(deps.worker, 'start'), \
+                patch.object(deps.worker, 'readAllStandardOutput', return_value=json.dumps(result).encode()):
+            deps.scan()
+            deps.finished(0)
+        self.assertEqual(changes, [False, True])
 
     def test_whisper_cpp_build_requires_confirmation_and_supported_platform(self):
         w = self.w
@@ -77,7 +94,7 @@ class DependencyGates(unittest.TestCase):
         def open_dialog(dialog):
             grid = dialog.layout()
             column = grid.itemAtPosition(2, 2).widget()
-            self.assertIn('does not verify GPU acceleration', grid.itemAtPosition(len(TOOLS), 0).widget().text())
+            self.assertIn('actual GPU backend', grid.itemAtPosition(2, 1).widget().toolTip())
             if target:
                 self.assertEqual(column.text(), 'Build for ' + target)
                 self.assertEqual(column.isEnabled(), w.current is None)
@@ -133,11 +150,13 @@ class DependencyGates(unittest.TestCase):
                 notes = grid.itemAtPosition(len(TOOLS), 0).widget().text()
                 if build:
                     self.assertIn(build, grid.itemAtPosition(2, 2).widget().text())
-                    self.assertIn('CMake', notes)
-                    self.assertIn('glslc' if build == 'Vulkan' else 'Xcode', notes)
+                    requirements = grid.itemAtPosition(2, 2).widget().toolTip()
+                    self.assertIn('CMake', requirements)
+                    self.assertIn('glslc' if build == 'Vulkan' else 'Xcode', requirements)
+                    self.assertNotIn('CMake', notes)
                 if gpus and 'nvidia' not in gpus:
                     self.assertNotIn('CUDA', notes)
-                    self.assertEqual(w.dependencies.text(), 'Selected tools ready')
+                self.assertEqual(w.dependencies.text(), 'Dependencies')
                 offer_cuda = grid.itemAtPosition(len(TOOLS) + 1, 1)
                 self.assertEqual(offer_cuda is not None, system == 'win32' and cuda == 'runtime'
                                  and (not gpus or 'nvidia' in gpus))
@@ -166,7 +185,7 @@ class DependencyGates(unittest.TestCase):
             w.dependencies.apply(dict.fromkeys(CHECKS, '') | dict(cuda='no_gpu'))
             self.assertEqual(w.process.processEnvironment().value('SUBMINT_CPU_ONLY'), '1')
             w.add_resource(w.model, model)
-            self.assertEqual(w.dependencies.text(), 'Selected tools ready')
+            self.assertEqual(w.dependencies.text(), 'Dependencies')
             self.assertFalse(w.process.processEnvironment().contains('SUBMINT_CPU_ONLY'))
             self.assertEqual(w.options()['model_dir'], str(model))
             w.dependencies.apply(dict.fromkeys(CHECKS, '') | dict(whisper_cpp='missing'))
@@ -175,7 +194,7 @@ class DependencyGates(unittest.TestCase):
                 w.dependencies.model_changed()
                 self.assertEqual(w.process.processEnvironment().value('SUBMINT_CPU_ONLY'), '1')
             w.model.setCurrentIndex(-1)
-            self.assertEqual(w.dependencies.text(), 'Selected tools ready')
+            self.assertEqual(w.dependencies.text(), 'Dependencies')
 
     def test_ffmpeg_checks_both_commands_but_offers_one_install(self):
         w = self.w
@@ -186,7 +205,7 @@ class DependencyGates(unittest.TestCase):
         def click_install(dialog):
             grid = dialog.layout()
             action = grid.itemAtPosition(len(TOOLS) + 1, 0)
-            if mkv.isEnabled():
+            if not deps.media_missing():
                 self.assertIsNone(action)
             else:
                 self.assertIn('FFmpeg', action.widget().text())
@@ -201,8 +220,8 @@ class DependencyGates(unittest.TestCase):
                 with patch.object(deps.worker, 'readAllStandardOutput', return_value=json.dumps(results).encode()):
                     deps.finished(0)
                 self.assertEqual(deps.results, results)
-                self.assertEqual(mkv.isEnabled(), not (ffmpeg or ffprobe))
-                self.assertEqual(deps.text(), 'Dependencies · 1 unavailable' if ffmpeg or ffprobe else 'Selected tools ready')
+                self.assertTrue(mkv.isEnabled())
+                self.assertEqual(deps.text(), 'Dependencies · 1 unavailable' if ffmpeg or ffprobe else 'Dependencies')
                 deps.details()
             self.assertEqual(download.call_count, 5)
             w.current = w.items()[0]
@@ -243,7 +262,7 @@ class DependencyGates(unittest.TestCase):
             self.assertEqual(len(list(self.root.glob('ffmpeg-backup-*/previous'))), 1)
             scan.assert_called_once()
 
-    def test_incomplete_media_check_cannot_enable_mkv(self):
+    def test_incomplete_media_check_requires_repair(self):
         deps = self.w.dependencies
         for key in ('ffmpeg', 'ffprobe'):
             incomplete = dict.fromkeys(CHECKS - {key}, '')
@@ -253,18 +272,26 @@ class DependencyGates(unittest.TestCase):
                 self.assertTrue(deps.media_missing())
 
     @patch.object(os, 'environ', dict(os.environ, SUBMINT_CPU_ONLY='0'))
-    def test_mkv_and_gpu_are_reenabled_after_recheck(self):
+    def test_mkv_opens_media_setup_and_gpu_recovers_after_recheck(self):
         w = self.w
+        self.video.with_suffix('.en.srt').touch()
         i = w.delivery.findData('mkv')
         w.delivery.setCurrentIndex(i)
         w.dependencies.apply(dict.fromkeys(CHECKS, '') | dict(ffmpeg='missing', cuda='runtime', codex='missing'))
-        self.assertFalse(w.delivery.model().item(i).isEnabled())
-        self.assertFalse(w.start.isEnabled())
-        self.assertEqual(w.process.processEnvironment().value('SUBMINT_CPU_ONLY'), '1')
-        w.delivery.setCurrentIndex(w.delivery.findData('standalone'))
-        self.assertTrue(w.start.isEnabled())
-        w.dependencies.apply(dict.fromkeys(CHECKS, ''))
         self.assertTrue(w.delivery.model().item(i).isEnabled())
+        self.assertTrue(w.start.isEnabled())
+        self.assertEqual(w.process.processEnvironment().value('SUBMINT_CPU_ONLY'), '1')
+        with patch.object(w.process, 'start') as worker:
+            w.start.click()
+            self.assertIsNotNone(w.guide)
+            self.assertFalse(w.guide.speech)
+            self.assertTrue(w.guide.install.isVisible())
+            self.assertFalse(w.guide.done_button.isEnabled())
+            w.dependencies.apply(dict.fromkeys(CHECKS, ''))
+            self.assertTrue(w.guide.done_button.isEnabled())
+            w.guide.reject()
+            worker.assert_not_called()
+        self.assertEqual(w.delivery.currentData(), 'mkv')
         self.assertFalse(w.process.processEnvironment().contains('SUBMINT_CPU_ONLY'))
 
     def test_gpu_download_requires_missing_runtime_and_consent(self):
@@ -278,7 +305,7 @@ class DependencyGates(unittest.TestCase):
             if reason != 'runtime':
                 self.assertIsNone(action)
                 if reason == '':
-                    self.assertIn('no download needed', grid.itemAtPosition(1, 1).widget().text())
+                    self.assertEqual('Ready', grid.itemAtPosition(1, 1).widget().text())
             else:
                 self.assertEqual(action.widget().isEnabled(), w.current is None)
                 action.widget().click()
@@ -345,7 +372,7 @@ print(json.dumps({'percent': 75}), flush=True)
         self.video.with_suffix('.en.srt').write_text('1\n00:00:00,000 --> 00:00:01,500\nHello\n', encoding='utf8')
         args = pipeline.parser().parse_args([str(self.video), '--output', str(self.root), '--language','en'])
         with patch.object(pipeline,'CACHE',self.root/'jobs'), patch.object(pipeline,'check',return_value='missing') as check, \
-                patch.object(pipeline,'request_lines',side_effect=AssertionError), redirect_stdout(io.StringIO()):
+                patch('subtitle_translation.request_lines',side_effect=AssertionError), redirect_stdout(io.StringIO()):
             pipeline.run(args)
             check.assert_not_called()
             self.assertTrue(list(self.root.glob('*.ass')))

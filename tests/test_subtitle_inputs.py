@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from subtitle_inputs import LANGUAGES, LANGUAGE_NAMES, iso3, language_code, videos
+from subtitle_inputs import LANGUAGES, LANGUAGE_NAMES, iso3, language_code, match_source, videos
 
 
 class SubtitleInputs(unittest.TestCase):
@@ -31,9 +31,19 @@ class SubtitleInputs(unittest.TestCase):
             folder = root/"nested"
             folder.mkdir()
             outputs = [folder/name for name in ("film.FR-yue.SRT.MKV", "film.haw.ass.mkv", "film.fil-orig.ass.mkv",
-                                                "film.zh-en.srt.mkv", "film.2.orig.srt.mkv")]
+                                                "film.zh-en.srt.mkv", "film.2.orig.srt.mkv",
+                                                "film.translated-en.srt.mkv", "film.translated-fil-zh.ass.mkv",
+                                                "film.1.translated-zh-en.srt.mkv", "film.fr-source.ass.mkv")]
             inputs = [folder/name for name in ("film.mkv", "film.srt.mkv", "film.cut.ass.mkv", "film.fr-haw.mov")]
             for file in inputs + outputs:
                 file.touch()
             self.assertEqual(list(videos([root])), sorted(inputs))
             self.assertEqual(list(videos(outputs)), outputs)
+
+    def test_translations_never_become_implicit_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / 'film.mp4'
+            for code in ('en', 'fr', 'zh', 'ja', 'zh-en'):
+                video.with_suffix(f'.translated-{code}.srt').touch()
+            for source in ('auto', 'en', 'fr', 'zh', 'ja'):
+                self.assertIsNone(match_source(video, source))

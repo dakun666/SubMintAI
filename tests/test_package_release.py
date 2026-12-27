@@ -26,9 +26,9 @@ class ReleaseTest(unittest.TestCase):
             tree = git("write-tree")
             (root / "app/submint.py").write_bytes(b"modified")
             (root / "app/untracked.py").write_bytes(b"private")
-            paths = list(build(root, tree, "v0.1.1", root / "dist"))
+            paths = list(build(root, tree, "v0.2.0", root / "dist"))
             self.assertEqual(len(paths), 4)
-            prefix = "SubMintAI-0.1.1/"
+            prefix = "SubMintAI-0.2.0/"
             for target, path in zip(TARGETS, paths):
                 with self.subTest(target=target):
                     if target.startswith("linux"):

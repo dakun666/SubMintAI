@@ -13,13 +13,14 @@ import cli_queue as queue
 from ai_cli import MODELS as SUGGESTIONS, PROVIDERS
 from dependency_check import check
 from download_model import MODELS, download, download_folder
-from fast_subtitles import add_options
 from provider_models import catalog
 from runtime_install import install_runtime
 from runtime_io import atomic_json
+from subtitle_inputs import FORMATS
+from subtitle_job import add_options, add_source_options
 from subtitle_library import load_library, validate_model
 
-VERSION = '0.1.1'
+VERSION = '0.2.0'
 
 
 def emit(data):
@@ -39,6 +40,8 @@ def parser():
     cli.add_argument('--version', action='version', version='%(prog)s ' + VERSION)
     commands = cli.add_subparsers(dest='command', required=True)
     options_parser(commands.add_parser('run', help='Process videos in order, reusing completed steps'))
+    tracks = commands.add_parser('tracks', help='List embedded subtitles and their global stream indices')
+    tracks.add_argument('video', type=Path)
     jobs = commands.add_parser('queue', help='Manage a persistent queue')
     jobs.add_argument('--name', default='default', help='Independent queue name')
     actions = jobs.add_subparsers(dest='action', required=True)
@@ -51,7 +54,7 @@ def parser():
         if action == 'move':
             cmd.add_argument('position', type=int)
         if action == 'source':
-            cmd.add_argument('source', nargs='?', help='Omit to restore automatic matching')
+            add_source_options(cmd, positional=True)
     commands.add_parser('doctor', help='Check FFmpeg, GPU and AI commands without signing in')
     setup = commands.add_parser('install', help='Install whisper.cpp or Windows FFmpeg/CUDA')
     setup.add_argument('component', choices=('ffmpeg','cuda','whisper-cpp'))
@@ -202,6 +205,17 @@ def main(argv=None):
         return 0
     if command == 'run':
         return queue.execute(make_jobs(args), emit)
+    if command == 'tracks':
+        from dataclasses import asdict
+        from embedded_subtitles import probe
+        video = args.video.expanduser().resolve()
+        root = os.environ.get('SUBMINT_MEDIA_ROOT')
+        if root and not video.is_relative_to(Path(root).resolve()):
+            raise ValueError('Media path outside the allowed directory.')
+        if not video.is_file() or video.suffix.lower() not in FORMATS:
+            raise ValueError('Expected a single supported video file.')
+        emit(dict(video=str(video), tracks=[dict(asdict(t), supported=t.supported) for t in probe(video)]))
+        return 0
     if command == 'queue':
         path = queue.queue_path(args.name)
         if args.action in ('run', 'resume'):
@@ -212,9 +226,13 @@ def main(argv=None):
             return 0
         if args.action == 'list':
             jobs = queue.read(path, [])
+        elif args.action == 'add':
+            jobs = queue.edit(path, 'add', jobs=make_jobs(args))
+        elif args.action == 'source':
+            jobs = queue.edit(path, 'source', args.index, source=args.english,
+                              subtitle_track=args.subtitle_track, transcribe=args.transcribe)
         else:
-            jobs = queue.edit(path, args.action, getattr(args, 'index', 0), getattr(args, 'position', 0),
-                              getattr(args, 'source', None), make_jobs(args) if args.action == 'add' else None)
+            jobs = queue.edit(path, args.action, getattr(args, 'index', 0), getattr(args, 'position', 0))
         emit(dict(queue=args.name, jobs=jobs))
     elif command == 'doctor':
         from gpu_info import detect

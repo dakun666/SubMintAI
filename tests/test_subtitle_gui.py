@@ -51,7 +51,7 @@ class QueueTests(unittest.TestCase):
 
     def test_dynamic_models_preserve_edits_and_ignore_late_results(self):
         w = self.window
-        w.language.setCurrentIndex(w.language.findData('bilingual'))
+        w.language.choices['zh'].trigger()
         self.assertFalse(w.model_delay.isActive())
         w.more.click()
         self.assertTrue(w.model_delay.isActive())
@@ -84,7 +84,7 @@ class QueueTests(unittest.TestCase):
         script = self.root/'provider_models.py'
         script.write_text('import json,sys; print(json.dumps(dict(models=[sys.argv[1]+"-new"],source="cli")))')
         with patch.object(gui, 'APP', self.root):
-            w.language.setCurrentIndex(w.language.findData('bilingual'))
+            w.language.choices['zh'].trigger()
             w.model_refresh.click()
             self.assertFalse(w.model_refresh.isEnabled())
             self.assertTrue(w.model_queries['codex'].waitForFinished(5000))
@@ -96,7 +96,7 @@ class QueueTests(unittest.TestCase):
     def test_translation_settings(self):
         w = self.window
         self.assertTrue(w.ai_settings.isHidden())
-        w.language.setCurrentIndex(w.language.findData('bilingual'))
+        w.language.choices['zh'].trigger()
         self.assertFalse(w.ai_settings.isVisible())
         w.more.click()
         w.model_delay.stop()
@@ -127,19 +127,93 @@ class QueueTests(unittest.TestCase):
         restored.ai_model.clearEditText()
         self.assertNotIn('ai_model', restored.options())
 
-    def test_disable_same_language(self):
+    def test_select_one_or_two_with_mouse_keyboard_and_restore(self):
+        from PySide6.QtTest import QTest
         w = self.window
-        self.assertEqual(['仅原文', '原文 + 中文', '原文 + 英文'],
-                         [w.language.itemText(i) for i in range(w.language.count())])
-        for code, disabled in [('en', 2), ('zh', 1)]:
-            w.language.setCurrentIndex(disabled)
-            w.source_language.setCurrentIndex(w.source_language.findData(code))
-            self.assertEqual('en', w.language.currentData())
-            self.assertTrue(w.secondary[0].isHidden())
-            self.assertEqual([i != disabled for i in range(3)],
-                             [w.language.model().item(i).isEnabled() for i in range(3)])
-            w.source_language.setCurrentIndex(0)
-            self.assertTrue(w.language.model().item(disabled).isEnabled())
+        picker = w.language
+        menu = picker.menu()
+        actions = picker.choices
+        self.assertEqual([a.text() for a in actions.values()], ['原文', '中文', '英文'])
+        self.assertFalse(actions['source'].isEnabled())
+        QTest.mouseClick(picker, gui.Qt.LeftButton)
+        self.app.processEvents()
+        self.assertTrue(menu.isVisible())
+        QTest.mouseClick(menu, gui.Qt.LeftButton, pos=menu.actionGeometry(actions['zh']).center())
+        self.assertTrue(menu.isVisible())
+        self.assertEqual(w.options()['languages'], 'source,zh')
+        self.assertFalse(actions['en'].isEnabled())
+        QTest.mouseClick(menu, gui.Qt.LeftButton, pos=menu.actionGeometry(actions['en']).center())
+        self.assertEqual(picker.selected, ('source', 'zh'))
+        menu.setActiveAction(actions['source'])
+        QTest.keyClick(menu, gui.Qt.Key_Space)
+        self.assertEqual(picker.text(), '中文')
+        self.assertEqual(w.options()['languages'], 'zh')
+        self.assertFalse(w.ai_settings.isHidden())
+        self.assertTrue(w.secondary[0].isHidden())
+        self.assertFalse(actions['zh'].isEnabled())
+        QTest.keyClick(menu, gui.Qt.Key_Escape)
+        # A second window can restore the pending queue before the first starts or exits.
+        restored = self.create_window()
+        self.assertEqual(restored.language.selected, ('zh',))
+        self.assertEqual(len(restored.items()), len(w.items()))
+        with patch.object(restored.process, 'start') as worker:
+            restored.begin()
+        args = worker.call_args.args[1]
+        self.assertEqual(args[args.index('--languages') + 1], 'zh')
+        self.assertNotIn('--language', args)
+        restored.stop()
+        restored.finished(1, gui.QProcess.CrashExit)
+
+    def test_gui_to_worker_chinese_only_and_chinese_english(self):
+        import shutil
+        import pysubs2
+        shutil.copytree(gui.APP, self.root / 'app', ignore=shutil.ignore_patterns('__pycache__'))
+        video = self.root / 'c.ts'
+        video.with_suffix('.en.srt').write_text('1\n00:00:01,000 --> 00:00:03,000\nGood morning.\n', 'utf8')
+        glossary = self.root / 'words.json'
+        glossary.write_text(json.dumps(dict(name='Greeting', language='zh', phrases={'Good morning.': '早上好。'})), 'utf8')
+        w = gui.SubtitleWindow(self.root / 'isolated.json')
+        self.addCleanup(w.deleteLater)
+        env = w.process.processEnvironment()
+        env.insert('PATH', str(self.root))
+        w.process.setProcessEnvironment(env)
+        w.add_resource(w.scene, glossary)
+        w.language.choices['zh'].trigger()
+        w.language.choices['source'].trigger()
+        with patch.object(gui, 'APP', self.root / 'app'):
+            for dual, expected in [(False, '早上好。'), (True, '早上好。\nGood morning.')]:
+                if dual:
+                    w.language.choices['en'].trigger()
+                for fmt in ('ass', 'srt'):
+                    w.clear_queue()
+                    w.format.setCurrentIndex(w.format.findData(fmt))
+                    w.add([video])
+                    w.start.click()
+                    self.assertTrue(w.process.waitForFinished(10000))
+                    task = w.items()[0]
+                    self.assertTrue(task.data(1, gui.ROLE), task.text(3))
+                    cues = pysubs2.load(task.data(3, gui.ROLE), encoding='utf8')
+                    self.assertEqual([(cue.start, cue.end, cue.plaintext) for cue in cues], [(1000, 3000, expected)])
+
+    def test_two_translations_follow_list_order_and_same_language_is_reused(self):
+        w = self.window
+        for code in ('en', 'source', 'zh'):
+            w.language.choices[code].trigger()
+        self.assertEqual(w.options()['languages'], 'zh,en')
+        self.assertEqual(w.language.text(), '中文 + 英文')
+        self.assertFalse(w.secondary[0].isHidden())
+        self.assertEqual(w.targets, {'zh', 'en'})
+        w.source_language.setCurrentIndex(w.source_language.findData('en'))
+        self.assertEqual(w.targets, {'zh'})
+        w.language.choices['zh'].trigger()
+        self.assertFalse(w.targets)
+        self.assertTrue(w.ai_settings.isHidden())
+        w.language.choices['source'].trigger()
+        self.assertTrue(w.secondary[0].isHidden())
+        self.assertEqual(w.options()['languages'], 'source,en')
+        w.source_language.setCurrentIndex(0)
+        self.assertEqual(w.targets, {'en'})
+        self.assertFalse(w.secondary[0].isHidden())
 
     def test_glossary_targets_queue_and_language_switch(self):
         w = self.window
@@ -147,11 +221,10 @@ class QueueTests(unittest.TestCase):
             library = self.root / (filename + '.json')
             library.write_text(json.dumps(dict(name=filename, language=language)))
             w.add_resource(w.scene, library)
-        self.assertEqual(['en', 'bilingual', 'bilingual-en', 'bilingual-fr', 'bilingual-ja'],
-                         [w.language.itemData(i) for i in range(w.language.count())])
-        self.assertEqual('en', w.language.currentData())
-        w.language.setCurrentIndex(w.language.findData('bilingual-fr'))
-        self.assertEqual('原文 + 法语', w.language.currentText())
+        self.assertEqual(list(w.language.choices), ['source', 'zh', 'en', 'fr', 'ja'])
+        self.assertEqual(('source',), w.language.selected)
+        w.language.choices['fr'].trigger()
+        self.assertEqual('原文 + 法语', w.language.text())
         self.assertFalse(w.ai_settings.isVisible())
         w.more.click()
         w.model_delay.stop()
@@ -165,14 +238,14 @@ class QueueTests(unittest.TestCase):
         w.advanced.accept()
         w.begin()
         args = self.worker.call_args.args[1]
-        self.assertEqual('bilingual-fr', args[args.index('--language') + 1])
+        self.assertEqual('source,fr', args[args.index('--languages') + 1])
         self.assertEqual('my-model', args[args.index('--ai-model') + 1])
         self.assertEqual(str(self.root / 'first.json'), args[args.index('--library') + 1])
         self.emit(stage='语音识别 + Translation · FR',
                   steps=[dict(name='Translation · FR', status='进行中', seconds=4)])
         self.assertIn('法语', w.current.child(0).text(0))
         w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
-        self.assertEqual('Source + French', w.language.currentText())
+        self.assertEqual('Source + French', w.language.text())
         self.assertEqual('French · first', w.scene.currentText())
         self.assertEqual('Translate to French', w.current.child(0).text(0))
         self.assertEqual('Transcribe + Translate to French', w.current.toolTip(1))
@@ -181,11 +254,10 @@ class QueueTests(unittest.TestCase):
         restored = self.create_window()
         self.assertEqual(w.options(), restored.options())
         restored.source_language.setCurrentIndex(restored.source_language.findData('fr'))
-        pos = restored.language.findData('bilingual-fr')
-        self.assertFalse(restored.language.model().item(pos).isEnabled())
-        self.assertEqual('en', restored.language.currentData())
+        self.assertFalse(restored.targets)
+        self.assertEqual(('source', 'fr'), restored.language.selected)
         restored.source_language.setCurrentIndex(restored.source_language.findData('ar'))
-        self.assertTrue(restored.language.model().item(pos).isEnabled())
+        self.assertEqual({'fr'}, restored.targets)
         self.assertEqual('Arabic', restored.source_language.currentText())
 
     def test_reimport_updates_glossary_target_and_rejects_invalid_language(self):
@@ -193,13 +265,13 @@ class QueueTests(unittest.TestCase):
         path = self.root / 'glossary.json'
         path.write_text('{"name":"Custom","language":"haw"}')
         w.add_resource(w.scene, path)
-        w.language.setCurrentIndex(w.language.findData('bilingual-haw'))
-        self.assertEqual('原文 + Hawaiian', w.language.currentText())
+        w.language.choices['haw'].trigger()
+        self.assertEqual('原文 + Hawaiian', w.language.text())
         path.write_text('{"name":"Custom","language":"de"}')
         w.add_resource(w.scene, path)
-        self.assertEqual(-1, w.language.findData('bilingual-haw'))
-        self.assertGreater(w.language.findData('bilingual-de'), 0)
-        self.assertEqual('en', w.language.currentData())
+        self.assertNotIn('haw', w.language.choices)
+        self.assertIn('de', w.language.choices)
+        self.assertEqual(('source',), w.language.selected)
         self.assertTrue(w.ai_settings.isHidden())
         w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
         path.write_text('{"name":"Custom","language":"bad-code"}')
@@ -210,7 +282,7 @@ class QueueTests(unittest.TestCase):
 
     def test_auto_same_language(self):
         w = self.window
-        w.language.setCurrentIndex(w.language.findData('bilingual-en'))
+        w.language.choices['en'].trigger()
         w.begin()
         steps = [dict(name=name, status='等待中') for name in ['语音识别', '英文翻译', '自动校对', '导出校验']]
         self.emit(stage='语音识别', steps=steps)
@@ -221,7 +293,7 @@ class QueueTests(unittest.TestCase):
         self.assertIn('仅导出原文', w.items()[0].text(3))
         w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
         self.assertIn('source only', w.items()[0].text(3))
-        self.assertEqual('bilingual-en', w.language.currentData())
+        self.assertEqual(('source', 'en'), w.language.selected)
         w.stop()
         w.finished(1, gui.QProcess.CrashExit)
 
@@ -260,12 +332,12 @@ class QueueTests(unittest.TestCase):
         w.ui_language.setCurrentIndex(w.ui_language.findData('en'))
         self.assertEqual('Start', w.start.text())
         self.assertEqual('Pending', w.items()[0].text(1))
-        self.assertEqual('Source only', w.language.itemText(w.language.findData('en')))
-        w.language.setCurrentIndex(w.language.findData('bilingual-en'))
+        self.assertEqual('Source', w.language.text())
+        w.language.choices['en'].trigger()
         self.assertFalse(w.secondary[0].isHidden())
         w.begin()
         args = self.worker.call_args.args[1]
-        self.assertEqual('bilingual-en', args[args.index('--language') + 1])
+        self.assertEqual('source,en', args[args.index('--languages') + 1])
         self.assertNotIn('--ui-language', args)
         self.emit(stage='英文翻译', message='已译 2 / 3 条', percent=60,
                   steps=[dict(name='英文翻译', status='进行中', seconds=3)])
@@ -282,12 +354,12 @@ class QueueTests(unittest.TestCase):
         w.finished(1, gui.QProcess.CrashExit)
         restored = self.create_window()
         self.assertEqual('Resume', restored.start.text())
-        self.assertEqual('Source + English', restored.language.currentText())
+        self.assertEqual('Source + English', restored.language.text())
         with patch.object(gui, 'system_language', return_value='en'):
             restored.ui_language.setCurrentIndex(0)
             self.assertEqual('System', restored.ui_language.currentText())
         restored.ui_language.setCurrentIndex(restored.ui_language.findData('zh'))
-        self.assertEqual('原文 + 英文', restored.language.currentText())
+        self.assertEqual('原文 + 英文', restored.language.text())
 
     def test_download_selected_model(self):
         w = self.window
@@ -328,20 +400,22 @@ class QueueTests(unittest.TestCase):
         w = self.window
         w.clear_queue()
         self.assertTrue(w.empty.isVisible())
-        self.assertFalse(w.queue_tools.isVisible() or w.queue.isVisible() or w.bar.isVisible())
+        self.assertTrue(w.queue.isVisible() and w.queue.header().isVisible())
+        self.assertFalse(w.queue_tools.isEnabled() or w.bar.isVisible())
         self.assertFalse(w.start.isEnabled())
         video = self.root / 'c.ts'
         with patch.object(gui.QFileDialog, 'getOpenFileNames', return_value=([str(video)], '')):
             w.pick_video.click()
         self.assertTrue(w.queue.isVisible() and w.queue_tools.isVisible())
         self.assertFalse(w.empty.isVisible())
-        with patch('setup_guide._model', return_value=None), patch('setup_guide._ask', return_value=None) as ask:
+        with patch.object(download_model, 'ROOT', self.root):
             w.start.click()
-            ask.assert_called_once()
+            self.assertTrue(w.guide.isVisible())
             self.worker.assert_not_called()
+            w.guide.skip.click()
             video.with_suffix('.en.srt').touch()
             w.start.click()
-            ask.assert_called_once()
+            self.assertIsNone(w.guide)
         self.worker.assert_called_once()
         self.assertTrue(w.pause.isVisible() and w.bar.isVisible())
         w.stop()
@@ -352,7 +426,7 @@ class QueueTests(unittest.TestCase):
         w = self.window
         w.dependencies.apply({'codex': 'missing', 'claude': '', 'cuda': 'missing'})
         self.assertFalse(w.setup_action.isVisible())
-        w.language.setCurrentIndex(w.language.findData('bilingual'))
+        w.language.choices['zh'].trigger()
         self.assertTrue(w.setup_action.isVisible())
         w.ai_cli.setCurrentIndex(w.ai_cli.findData('claude'))
         self.assertFalse(w.setup_action.isVisible())
@@ -361,11 +435,11 @@ class QueueTests(unittest.TestCase):
         w = self.window
         self.assertEqual(3, len(w.items()))
         self.assertEqual('SubMintAI', w.windowTitle())
-        self.assertEqual('general', w.options()['scene'])
+        self.assertNotIn('library', w.options())
         self.assertEqual('auto', w.options()['source_language'])
-        self.assertEqual('en', w.options()['language'])
+        self.assertEqual('source', w.options()['languages'])
         self.assertTrue(w.secondary[0].isHidden())
-        w.language.setCurrentIndex(w.language.findData('bilingual'))
+        w.language.choices['zh'].trigger()
         self.assertFalse(w.secondary[0].isHidden())
         w.queue.setCurrentItem(w.items()[1])
         w.move_item(-1)
@@ -416,11 +490,10 @@ class QueueTests(unittest.TestCase):
         w.source_language.setCurrentIndex(w.source_language.findData('ja'))
         self.assertIn('.ja', w.source_language.toolTip())
         self.assertNotIn('.en', w.source_language.toolTip())
-        w.language.setCurrentIndex(w.language.findData('en'))
-        self.assertEqual('仅原文', w.language.currentText())
+        self.assertEqual('原文', w.language.text())
         w.begin()
         args = self.worker.call_args.args[1]
-        self.assertEqual('general', args[args.index('--scene') + 1])
+        self.assertNotIn('--scene', args)
         self.assertEqual('ja', args[args.index('--source-language') + 1])
         w.stop()
         w.finished(1, gui.QProcess.CrashExit)
@@ -457,7 +530,7 @@ class QueueTests(unittest.TestCase):
             w.begin()
             args = self.worker.call_args.args[1]
             self.assertEqual(str(model), args[args.index('--model-dir') + 1])
-            self.assertEqual('general', args[args.index('--scene') + 1])
+            self.assertNotIn('--scene', args)
             self.assertEqual(str(library), args[args.index('--library') + 1])
             w.stop()
             w.finished(1, gui.QProcess.CrashExit)
@@ -468,7 +541,6 @@ class QueueTests(unittest.TestCase):
             restored.scene.setCurrentIndex(0)
             self.assertNotIn('model_dir', restored.options())
             self.assertNotIn('library', restored.options())
-            self.assertEqual('general', restored.options()['scene'])
             restored.scene.setCurrentIndex(1)
             self.assertEqual(str(library), restored.options()['library'])
         with patch.object(gui.QMessageBox, 'warning') as warning:
@@ -477,6 +549,17 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(2, warning.call_count)
             self.assertEqual(str(model), w.model.currentData())
             self.assertEqual(str(library), w.scene.currentData())
+
+    def test_missing_output_is_retryable_even_after_normal_exit(self):
+        w = self.window
+        w.begin()
+        self.emit(stage='准备', message='正在处理')
+        w.finished(0, gui.QProcess.NormalExit)
+        self.assertEqual('失败', w.items()[0].text(1))
+        self.assertIn('重试', w.items()[0].text(3))
+        self.assertEqual(3, len(gui.preferences(self.state)['pending']))
+        w.stop()
+        w.finished(1, gui.QProcess.CrashExit)
 
     def test_pause(self):
         w = self.window
@@ -542,7 +625,7 @@ class QueueTests(unittest.TestCase):
         task.setExpanded(False)
         for step in steps:
             step.update(status='完成', percent=100)
-        self.emit(stage='完成', message='已完成', percent=100, steps=steps)
+        self.emit(stage='完成', message='已完成', percent=100, output='done.ass', steps=steps)
         w.finished(0, gui.QProcess.NormalExit)
         self.assertFalse(task.isExpanded())
         self.assertEqual('100%', task.child(2).text(4))
@@ -556,7 +639,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(('ass', 'standalone'), (w.format.currentData(), w.delivery.currentData()))
         w.more.click()
         w.toggle.click()
-        w.language.setCurrentIndex(w.language.findData('bilingual'))
+        w.language.choices['zh'].trigger()
         w.fields['en_font_size'].setValue(100)
         w.fields['font_size'].setValue(50)
         self.assertTrue(w.panel.isVisible())

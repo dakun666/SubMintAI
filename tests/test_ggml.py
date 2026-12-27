@@ -47,7 +47,8 @@ class GGML(unittest.TestCase):
         audio = [(offset, np.zeros(RATE, dtype='float32'), 2) for offset in (0, RATE)]
         decoder = Mock(return_value=('ja', [dict(start=0., end=1., text='今日は')], 'Metal'))
         with tempfile.TemporaryDirectory() as tmp, patch('fast_asr._audio', return_value=audio), \
-                patch.dict(sys.modules, whisper_cpp=SimpleNamespace(decode=decoder)), \
+                patch.dict(sys.modules, whisper_cpp=SimpleNamespace(decode=decoder),
+                           faster_whisper=None, ctranslate2=None), \
                 patch('fast_asr.check', side_effect=AssertionError):
             folder = Path(tmp)
             weights = folder/'ggml-small.bin'

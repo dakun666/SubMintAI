@@ -1,5 +1,5 @@
 ; Compile the extracted Windows package with ISCC /DSourceDir=... /DOutputDir=...
-#define Version "0.1.1"
+#define Version "0.2.0"
 
 [Setup]
 AppId=SubMintAI
@@ -97,6 +97,7 @@ Source: "{#SourceDir}\skills\submint\SKILL.md"; DestDir: "{app}\skills\submint";
 Source: "{#SourceDir}\app\*.py"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "{#SourceDir}\app\SubMintAI.ico"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "{#SourceDir}\app\chevron.svg"; DestDir: "{app}\app"; Flags: ignoreversion
+Source: "{#SourceDir}\app\check.svg"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "{#SourceDir}\app\subtitle_policy.toml"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "{#SourceDir}\scripts\bootstrap.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

@@ -12,6 +12,7 @@ from subtitle_paths import FF, PROBE
 FIELDS = ("codec_type", "codec_name", "extradata_hash", "width", "height", "pix_fmt",
           "color_range", "color_space", "color_transfer", "color_primaries",
           "sample_aspect_ratio", "side_data_list", "channels", "sample_rate")
+TRACK_NAMES = dict(LANGUAGE_NAMES, source="Original", zh="简体中文")
 
 
 def _probe(path):
@@ -20,7 +21,7 @@ def _probe(path):
         "-show_chapters", "-show_data_hash", "sha256", "-of", "json", path]))
 
 
-def _verify(source, result, codec, lang, end):
+def _verify(source, result, codec, lang, title, end):
     streams = source["streams"]
     originals = [s for s in streams if s["codec_type"] == "video" and not s["disposition"]["attached_pic"]]
     originals += [s for s in streams if s["codec_type"] == "audio"]
@@ -43,7 +44,7 @@ def _verify(source, result, codec, lang, end):
         if abs(float(before["start_time"]) - origin - float(after["start_time"])) > .001:
             raise ValueError(f"原轨道 {before['index']} 起始时间变化")
     sub = result["streams"][-1]
-    if (sub["codec_type"] != "subtitle" or sub["codec_name"] != codec
+    if (sub["codec_type"] != "subtitle" or sub["codec_name"] != codec or sub["tags"].get("title") != title
             or sub["tags"].get("language", "und") != lang or not sub["disposition"]["default"]):
         raise ValueError("封装后的字幕格式、语言或默认标志不符")
     h, m, s = sub["tags"]["DURATION"].split(":")
@@ -51,29 +52,26 @@ def _verify(source, result, codec, lang, end):
         raise ValueError("封装后的字幕结束时间不符")
 
 
-def _track(language, source_language):
-    if language == "en":
+def _track(fields, source_language):
+    fields = tuple(language_code(f) if f != "source" else f for f in fields)
+    if fields == ("source",):
         return "Original", "und" if source_language == "auto" else iso3(source_language)
-    if language == "zh":
-        return "简体中文", "zho"
-    if language == "bilingual":
-        target = "zh"
-    elif language.startswith("bilingual-"):
-        target = language_code(language.removeprefix("bilingual-"))
-    else:
-        raise ValueError("Invalid language code")
-    if target == "zh":
+    if fields == ("source", "zh"):
         return "原文与中文", "zho"
-    return "Original + " + LANGUAGE_NAMES.get(target, target.upper()), iso3(target)
+    if fields == ("zh", "source"):
+        return "中文与原文", "zho"
+    title = " + ".join(TRACK_NAMES.get(code, code.upper()) for code in fields)
+    target = next(code for code in fields if code != "source")
+    return title, iso3(target)
 
 
-def mux(video: Path, subtitle: Path, output: Path, language: str, progress, source_language="auto"):
+def mux(video: Path, subtitle: Path, output: Path, fields: tuple[str, ...], progress, source_language="auto"):
     if output.exists():
         raise FileExistsError(output)
     if output.suffix.lower() != ".mkv" or subtitle.suffix.lower() not in (".ass", ".srt"):
         raise ValueError("仅支持将 ASS 或 SRT 字幕封装为 MKV")
     codec = "ass" if subtitle.suffix.lower() == ".ass" else "subrip"
-    title, lang = _track(language, source_language)
+    title, lang = _track(fields, source_language)
     rows = pysubs2.load(str(subtitle), encoding="utf-8-sig").get_text_events()
     if not rows or any(r.start < 0 or r.duration <= 0 or not r.plaintext.strip() for r in rows):
         raise ValueError("字幕为空或时间无效")
@@ -87,5 +85,5 @@ def mux(video: Path, subtitle: Path, output: Path, language: str, progress, sour
            "-metadata:s:s:0", "language=" + lang, "-metadata:s:s:0", "title=" + title,
            "-disposition:s:0", "default", "-avoid_negative_ts", "disabled", output]
     run_progress(cmd, total, lambda _, done, **kw: progress(min(.99, done / total)), "mux", "封装字幕")
-    _verify(source, _probe(output), codec, lang, max(r.end for r in rows) / 1000)
+    _verify(source, _probe(output), codec, lang, title, max(r.end for r in rows) / 1000)
     progress(1.0)

@@ -1,33 +1,35 @@
-"""Desktop queue for ASS and SRT subtitle exports."""
+"""SubMintAI desktop controller and worker lifecycle."""
 import json
-import os
 import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QPoint, QProcess, QProcessEnvironment, QSignalBlocker, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QLocale, QProcess, QProcessEnvironment, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QFontComboBox, QFrame, QGridLayout, QHBoxLayout,
-    QHeaderView, QMenu, QProgressDialog, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
-    QSizePolicy, QSpinBox, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QFontComboBox, QLabel, QMessageBox, QProgressDialog,
+    QPushButton, QSpinBox, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
-from subtitle_inputs import FORMATS, LANGUAGES, LANGUAGE_NAMES, videos
+from desktop_sources import TrackScanner, VideoItem, fill_source_menu, track_label
+from desktop_ui import build_desktop
+from embedded_subtitles import Track
+from subtitle_job import worker_args
+from subtitle_inputs import FORMATS, LANGUAGES, LANGUAGE_NAMES, match_source, videos
 from subtitle_timing import clock_text
 from runtime_io import atomic_json
 from subtitle_library import load_library, validate_model
-from subtitle_paths import DEFAULT_FONT, MODEL
+from subtitle_paths import MODEL
 from runtime_install import InstallError, install_runtime
 from process_control import new_worker, stop_worker, taskkill_command, terminate_tree
 from subtitle_messages import LABELS, chinese_message, english_message
-from ai_cli import MODELS as AI_MODELS, PROVIDERS, model_id
+from ai_cli import MODELS as AI_MODELS, model_id
 from dependency_ui import Dependencies
-from download_model import MODELS, download_folder
-from setup_guide import ensure_ready
+from download_model import download_folder
+from setup_guide import SetupDialog, valid_model
 
 APP = Path(__file__).resolve().parent
-STATE = APP.parent / 'control/subtitle-queue.json'
+STATE = APP.parent / 'control/desktop.json'
 PYTHON = Path(sys.executable)
 if sys.platform == 'win32' and PYTHON.with_name('python.exe').is_file():
     PYTHON = PYTHON.with_name('python.exe')
@@ -43,7 +45,6 @@ def system_language():
     return 'zh' if primary.language() == QLocale.Chinese else 'en'
 
 
-
 def preferences(path):
     try:
         data = json.loads(path.read_text(encoding='utf-8-sig'))
@@ -52,62 +53,11 @@ def preferences(path):
         return {}
 
 
-def button(label, action):
-    widget = QPushButton(label)
-    widget.clicked.connect(action)
-    return widget
-
-
-def choice(options, saved):
-    combo = QComboBox()
-    for value, label in options.items():
-        combo.addItem(label, value)
-    combo.setCurrentIndex(max(0, combo.findData(saved)))
-    return combo
-
-
-def row(layout, *widgets):
-    line = QHBoxLayout()
-    for widget in widgets:
-        if widget is None:
-            line.addStretch()
-        else:
-            line.addWidget(widget)
-    layout.addLayout(line)
-
-
-def video_mark():
-    image = QPixmap(224, 168)
-    image.fill(Qt.transparent)
-    p = QPainter(image)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.scale(2, 2)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor('#d8f3ea'))
-    p.translate(53, 39)
-    p.rotate(-10)
-    p.drawRoundedRect(-43, -29, 86, 58, 10, 10)
-    p.rotate(10)
-    p.setBrush(QColor('#ffffff'))
-    p.setPen(QPen(QColor('#14755f'), 2))
-    p.drawRoundedRect(-34, -23, 79, 56, 9, 9)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor('#12846a'))
-    p.drawPolygon([QPoint(0, -13), QPoint(0, 8), QPoint(17, -3)])
-    p.setPen(QPen(QColor('#14755f'), 3, Qt.SolidLine, Qt.RoundCap))
-    for left, right, y in [(-21, -7, 16), (0, 32, 16), (-16, 12, 23), (19, 27, 23)]:
-        p.drawLine(left, y, right, y)
-    p.end()
-    image.setDevicePixelRatio(2)
-    return image
-
-
 class SubtitleWindow(QWidget):
     def __init__(self, state=STATE):
         super().__init__()
         self.state = state
         prefs = preferences(state)
-        self.ui_language = choice({'auto': '跟随系统', 'zh': '简体中文', 'en': 'English'}, prefs.get('ui_language'))
         self.english_ui = False
         self.restored = False
         self.current = None
@@ -115,320 +65,18 @@ class SubtitleWindow(QWidget):
         self.closing = False
         self.setWindowTitle('SubMintAI')
         self.setWindowIcon(QIcon(str(APP / 'SubMintAI.ico')))
-        if sys.platform == 'win32' and DEFAULT_FONT not in QFontDatabase.families() and os.environ.get('SystemRoot'):
-            QFontDatabase.addApplicationFont(str(Path(os.environ['SystemRoot']) / 'Fonts/msyh.ttc'))
-        family = DEFAULT_FONT if DEFAULT_FONT in QFontDatabase.families() else QApplication.font().family()
-        self.setFont(QFont(family, 10))
-        self.resize(860, 590)
-        self.setAcceptDrops(True)
-        self.setStyleSheet("""
-            QWidget#window, QDialog { background: #f6f8fa; }
-            QFrame#drop { background: #fcfffe; border: 2px dashed #a5d3c6; border-radius: 16px; }
-            QFrame#drop[hover="true"] { background: #e0f6ef; border-color: #11836a; }
-            QFrame#choices { background: white; border: 1px solid #dfe6eb; border-radius: 12px; }
-            QLabel#dropTitle { font-size: 19px; font-weight: 600; }
-            QLabel { color: #23334b; }
-            QLabel#hint { color: #56667b; }
-            QPushButton, QToolButton, QComboBox, QLineEdit {
-                color: #203149; border: 1px solid #d1dce3; background: white;
-                border-radius: 7px; padding: 7px 11px; }
-            QWidget#queueTools QPushButton { padding: 5px 8px; }
-            QFrame#choices QComboBox { min-height: 22px; }
-            QComboBox { padding-right: 22px; }
-            QSpinBox { min-height: 30px; min-width: 66px; }
-            QComboBox::drop-down { width: 24px; border: none; }
-            QComboBox::down-arrow { image: url("CHEVRON"); width: 12px; height: 8px; }
-            QToolButton::menu-button { border: none; border-left: 1px solid #d1dce3; width: 23px; }
-            QToolButton { padding-right: 26px; }
-            QPushButton:disabled, QComboBox:disabled, QLineEdit:disabled {
-                color: #76849a; background: #e9edf3; }
-            QPushButton:hover:enabled, QPushButton:checked, QToolButton:hover { background: #e0f3ed; border-color: #238165; }
-            QPushButton:focus, QComboBox:focus, QLineEdit:focus { border-color: #168764; }
-            QPushButton#start, QPushButton#add { font-weight: bold; }
-            QPushButton#start { min-width: 112px; padding: 11px 16px; }
-            QFrame#drop QPushButton { min-width: 100px; padding: 9px 15px; }
-            QPushButton#start:enabled, QPushButton#add:enabled { background: #14644f; color: white; border-color: #14644f; }
-            QPushButton#start:hover:enabled, QPushButton#add:hover:enabled { background: #0b503d; }
-            QTreeWidget { background: white; alternate-background-color: #f7f9fc; color: #203149;
-                border: 1px solid #d6dee9; selection-background-color: #d8f0e8; selection-color: #124936; }
-            QTreeWidget::item { padding: 8px 5px; }
-            QHeaderView::section { background: #e6ebf2; color: #42526a; padding: 7px 5px; border: none; }
-            QProgressBar { border: 1px solid #cbd3df; background: white; color: #18362c;
-                border-radius: 4px; text-align: center; min-height: 18px; }
-            QProgressBar::chunk { background: #83d7b7; }
-        """.replace('CHEVRON', (APP / 'chevron.svg').as_posix()))
-        self.setObjectName('window')
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(26, 20, 26, 22)
-        layout.setSpacing(16)
-        logo = QLabel()
-        logo.setPixmap(self.windowIcon().pixmap(32, 32))
-        title = QLabel('SubMintAI')
-        title.setFont(QFont(family, 16, QFont.Bold))
+        self.setup_seen = prefs.get('setup_seen') is True
+        self.guide = None
+        self.waiting = False
+        self.scanner = TrackScanner(self)
+        self.scanner.ready.connect(self.tracks_ready)
+        self.scanner.idle.connect(self.resume_start)
         self.dependencies = Dependencies(self, PYTHON)
-        self.cli_install = QToolButton()
-        self.cli_install.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.cli_install.setPopupMode(QToolButton.MenuButtonPopup)
-        menu = QMenu(self.cli_install)
-        menu.addAction('Codex', lambda: self.install_cli('codex'))
-        menu.addAction('Claude Code', lambda: self.install_cli('claude'))
-        self.cli_install.setMenu(menu)
-        self.cli_install.clicked.connect(lambda: self.install_cli('codex'))
+        self.dependencies.changed.connect(self.media_checked)
+        build_desktop(self, prefs, MODEL)
         self.cli_worker = new_worker(self)
         self.cli_worker.finished.connect(self.cli_finished)
         self.cli_worker.errorOccurred.connect(self.cli_error)
-        self.settings = QDialog(self)
-        self.settings.setMinimumWidth(360)
-        settings = QVBoxLayout(self.settings)
-        settings.setContentsMargins(20, 20, 20, 20)
-        settings.setSpacing(14)
-        row(settings, QLabel('界面语言'), None, self.ui_language)
-        settings.addWidget(self.dependencies)
-        settings.addWidget(self.cli_install)
-        row(settings, None, button('完成', self.settings.accept))
-        self.settings_button = button('设置', self.settings.open)
-        row(layout, logo, title, None, self.settings_button)
-        self.controls = QFrame()
-        self.controls.setObjectName('choices')
-        self.advanced = QDialog(self)
-        self.advanced.setMinimumWidth(660)
-        options = QVBoxLayout(self.advanced)
-        options.setContentsMargins(20, 20, 20, 20)
-        options.setSpacing(14)
-        self.source_language = choice({'auto': '自动识别', **LANGUAGES}, prefs.get('source_language'))
-        self.source_language.setMaxVisibleItems(15)
-        self.model = QComboBox()
-        if MODEL:
-            self.add_resource(self.model, MODEL, restoring=True)
-        self.scene = choice({'general': '通用'}, 'general')
-        for combo, history, selected in [(self.model, 'models', 'model_dir'), (self.scene, 'libraries', 'library')]:
-            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(15)
-            paths = prefs.get(history, [])
-            if isinstance(paths, list):
-                for name in paths:
-                    if isinstance(name, str) and Path(name).is_absolute():
-                        self.add_resource(combo, Path(name), restoring=True)
-            if combo is self.model:
-                combo.setCurrentIndex(combo.findData(prefs.get(selected) or (str(MODEL) if MODEL else '')))
-            elif prefs.get(selected):
-                combo.setCurrentIndex(max(0, combo.findData(prefs[selected])))
-            combo.currentIndexChanged.connect(lambda index, box=combo: box.setToolTip(box.itemData(index, Qt.ToolTipRole) or ''))
-            combo.setToolTip(combo.currentData(Qt.ToolTipRole) or '')
-        self.language = QComboBox()
-        self.language.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.update_targets(prefs.get('language'))
-        self.format = choice({'ass': 'ASS', 'srt': 'SRT'}, prefs.get('format'))
-        self.delivery = choice({'standalone': '外挂字幕文件', 'mkv': '内挂至新 MKV'}, prefs.get('delivery'))
-        self.toggle = QPushButton('字幕样式')
-        self.toggle.setCheckable(True)
-        self.output = QLineEdit()
-        self.output.setClearButtonEnabled(True)
-        if isinstance(prefs.get('directory'), str):
-            self.output.setText(prefs['directory'])
-        self.more = QPushButton('更多选项')
-        self.more.setCheckable(True)
-        self.more.toggled.connect(self.show_options)
-        self.advanced.finished.connect(lambda: self.more.setChecked(False))
-        self.advanced.finished.connect(lambda: self.save())
-        choices = QGridLayout(self.controls)
-        choices.setContentsMargins(18, 14, 18, 18)
-        choices.setHorizontalSpacing(16)
-        choices.setVerticalSpacing(7)
-        for i, (label, box, stretch) in enumerate([('字幕内容', self.language, 4),
-                                                     ('输出方式', self.delivery, 4), ('字幕格式', self.format, 2)]):
-            caption = QLabel(label)
-            caption.setBuddy(box)
-            caption.setObjectName('hint')
-            choices.addWidget(caption, 0, i)
-            choices.addWidget(box, 1, i)
-            choices.setColumnStretch(i, stretch)
-        choices.addWidget(self.more, 1, 3)
-        form = QGridLayout()
-        form.setColumnStretch(1, 1)
-        form.addWidget(QLabel('源语言'), 0, 0)
-        form.addWidget(self.source_language, 0, 1, 1, 3)
-        options.addLayout(form)
-        import_model = button('导入模型…', self.choose_model)
-        import_model.setToolTip('选择 CTranslate2 模型目录或包含一个 ggml-*.bin 的 whisper.cpp 模型目录。只记录路径。')
-        import_library = button('导入领域库…', self.choose_library)
-        import_library.setToolTip('选择本机领域库 JSON，只保存路径，不复制文件。')
-        download = QPushButton('下载模型')
-        menu = QMenu(download)
-        self.model_groups = {}
-        for ggml, backend in ((False, 'faster-whisper · CTranslate2'), (True, 'whisper.cpp · GGML')):
-            section = menu.addSection(backend)
-            section.setData(backend)
-            self.model_groups[ggml] = section
-            for name in MODELS:
-                if name.startswith('ggml-') == ggml:
-                    menu.addAction(name, lambda checked=False, size=name: self.download_model(size))
-        download.setMenu(menu)
-        self.model_download = download
-        form.addWidget(QLabel('识别模型'), 1, 0)
-        form.addWidget(self.model, 1, 1)
-        form.addWidget(download, 1, 2)
-        form.addWidget(import_model, 1, 3)
-        form.addWidget(QLabel('领域库'), 2, 0)
-        form.addWidget(self.scene, 2, 1, 1, 2)
-        form.addWidget(import_library, 2, 3)
-        self.ai_cli = choice(PROVIDERS, prefs.get('ai_cli'))
-        self.ai_model = QComboBox()
-        self.ai_model.setEditable(True)
-        self.ai_model.setInsertPolicy(QComboBox.NoInsert)
-        self.ai_model.lineEdit().setClearButtonEnabled(True)
-        self.ai_model.setMinimumWidth(160)
-        self.ai_model.setMaxVisibleItems(12)
-        self.ai_models = {}
-        saved = prefs.get('ai_models')
-        if isinstance(saved, dict):
-            for provider in PROVIDERS:
-                try:
-                    self.ai_models[provider] = model_id(saved.get(provider, ''))
-                except ValueError:
-                    continue
-        self.ai_cli.currentIndexChanged.connect(self.load_ai_models)
-        self.ai_cli.currentIndexChanged.connect(self.dependencies.render)
-        self.ai_model.editTextChanged.connect(self.remember_ai_model)
-        self.ai_settings = QWidget()
-        ai_layout = QHBoxLayout(self.ai_settings)
-        ai_layout.setContentsMargins(0, 0, 0, 0)
-        self.model_lists = {}
-        self.model_queries = {}
-        self.model_refresh = button('刷新模型', self.refresh_ai_models)
-        self.model_delay = QTimer(self)
-        self.model_delay.setSingleShot(True)
-        self.model_delay.timeout.connect(self.refresh_ai_models)
-        self.ai_model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.load_ai_models()
-        for widget in (self.ai_cli, QLabel('AI 模型'), self.ai_model, self.model_refresh):
-            ai_layout.addWidget(widget)
-        ai_layout.setStretch(2, 1)
-        self.ai_label = QLabel('翻译工具')
-        form.addWidget(self.ai_label, 3, 0)
-        form.addWidget(self.ai_settings, 3, 1, 1, 3)
-        form.addWidget(QLabel('保存到'), 4, 0)
-        form.addWidget(self.output, 4, 1, 1, 2)
-        form.addWidget(button('选择目录…', self.choose_output), 4, 3)
-
-        self.panel = QWidget()
-        grid = QGridLayout(self.panel)
-        grid.setColumnStretch(1, 1)
-        grid.setContentsMargins(0, 0, 0, 0)
-        self.fields = {}
-        self.secondary = []
-        for i, (name, label, size) in enumerate([('font', '主字体', 48), ('en_font', '第二行字体', 32)]):
-            font = QFontComboBox()
-            saved_font = prefs.get(name)
-            font.setCurrentFont(QFont(saved_font if isinstance(saved_font, str) else family))
-            spin = QSpinBox()
-            spin.setButtonSymbols(QSpinBox.PlusMinus)
-            spin.setRange(1, 300)
-            value = prefs.get(name + '_size')
-            spin.setValue(value if type(value) is int and 1 <= value <= 300 else size)
-            self.fields[name] = font
-            self.fields[name + '_size'] = spin
-            widgets = [QLabel(label), font, QLabel('字号'), spin]
-            for j, widget in enumerate(widgets):
-                grid.addWidget(widget, i, j)
-            if i:
-                self.secondary = widgets
-        position = QComboBox()
-        for y, v in [('底部', 'bottom'), ('中部', 'middle'), ('顶部', 'top')]:
-            for x, h in [('居中', 'center'), ('靠左', 'left'), ('靠右', 'right')]:
-                position.addItem(y + x, v + '-' + h)
-        position.setCurrentIndex(max(0, position.findData(prefs.get('position'))))
-        self.fields['position'] = position
-        margin = QSpinBox()
-        margin.setButtonSymbols(QSpinBox.PlusMinus)
-        margin.setRange(0, 500)
-        value = prefs.get('margin')
-        margin.setValue(value if type(value) is int and 0 <= value <= 500 else 40)
-        self.fields['margin'] = margin
-        for j, widget in enumerate([QLabel('位置'), position, QLabel('上下边距'), margin]):
-            grid.addWidget(widget, 2, j)
-        options.addWidget(self.toggle)
-        options.addWidget(self.panel)
-        row(options, None, button('完成', self.advanced.accept))
-        self.toggle.toggled.connect(self.show_format)
-        self.format.currentIndexChanged.connect(self.show_format)
-        self.delivery.currentIndexChanged.connect(self.show_format)
-        self.language.currentIndexChanged.connect(self.show_secondary)
-        self.scene.currentIndexChanged.connect(self.show_glossary_hint)
-        self.show_secondary()
-        self.queue_tools = QWidget()
-        self.queue_tools.setObjectName('queueTools')
-        tools = QHBoxLayout(self.queue_tools)
-        tools.setContentsMargins(0, 0, 0, 0)
-        tools.setSpacing(6)
-        tools.addWidget(button('添加视频…', self.choose_files))
-        tools.addWidget(button('添加文件夹…', self.choose_folder))
-        tools.addWidget(button('指定原文字幕…', self.choose_english))
-        tools.addStretch()
-        tools.addWidget(button('上移', lambda: self.move_item(-1)))
-        tools.addWidget(button('下移', lambda: self.move_item(1)))
-        tools.addWidget(button('移除所选', self.remove_selected))
-        tools.addWidget(button('清空列表', self.clear_queue))
-        self.source_language.currentIndexChanged.connect(self.show_matching)
-        layout.addWidget(self.queue_tools)
-
-        self.queue = QTreeWidget()
-        self.queue.setColumnCount(5)
-        self.queue.header().moveSection(4, 3)
-        self.queue.header().setStretchLastSection(False)
-        self.queue.header().setSectionResizeMode(3, QHeaderView.Stretch)
-        self.queue.setColumnWidth(4, 88)
-        self.queue.setAlternatingRowColors(True)
-        self.queue.setSelectionMode(QTreeWidget.ExtendedSelection)
-        self.queue.setColumnWidth(0, 304)
-        self.queue.setColumnWidth(1, 108)
-        self.queue.setColumnWidth(2, 95)
-        self.queue.currentItemChanged.connect(self.show_detail)
-        self.empty = QFrame()
-        self.empty.setObjectName('drop')
-        drop = QVBoxLayout(self.empty)
-        drop.setSpacing(10)
-        drop.addStretch()
-        mark = QLabel()
-        mark.setPixmap(video_mark())
-        drop.addWidget(mark, 0, Qt.AlignHCenter)
-        headline = QLabel('拖入视频或文件夹')
-        headline.setObjectName('dropTitle')
-        drop.addWidget(headline, 0, Qt.AlignHCenter)
-        formats = QLabel(' · '.join(ext[1:].upper() for ext in FORMATS))
-        formats.setObjectName('hint')
-        drop.addWidget(formats, 0, Qt.AlignHCenter)
-        drop.addSpacing(8)
-        self.pick_video = button('选择视频', self.choose_files)
-        self.pick_video.setObjectName('add')
-        self.pick_folder = button('选择文件夹', self.choose_folder)
-        row(drop, None, self.pick_video, self.pick_folder, None)
-        drop.addStretch()
-        layout.addWidget(self.empty, 1)
-        layout.addWidget(self.queue, 1)
-        layout.addWidget(self.controls)
-        self.detail = QLabel()
-        self.detail.setTextFormat(Qt.PlainText)
-        self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.detail.setWordWrap(True)
-        self.detail.setMinimumWidth(1)
-        layout.addWidget(self.detail)
-        self.bar = QProgressBar()
-        self.bar.setValue(0)
-        layout.addWidget(self.bar)
-        self.start = button('开始生成', self.start_queue)
-        self.start.setObjectName('start')
-        self.pause = button('暂停队列', self.stop)
-        self.pause.setToolTip('停止当前任务，保留可复用的识别和翻译结果')
-        self.open = button('打开输出目录', self.open_output)
-        self.summary = QLabel()
-        self.summary.setObjectName('hint')
-        self.summary.setTextFormat(Qt.PlainText)
-        self.summary.setMinimumWidth(1)
-        self.output.textChanged.connect(self.refresh)
-        self.ai_cli.currentIndexChanged.connect(self.refresh)
-        self.setup_action = button('', self.dependencies.details)
-        row(layout, self.summary, None, self.setup_action, self.open, self.pause, self.start)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.process = new_worker(self)
@@ -444,7 +92,7 @@ class SubtitleWindow(QWidget):
         self.process.finished.connect(self.finished)
         self.process.errorOccurred.connect(self.error)
         self.labels = []
-        for widget in self.findChildren(QLabel) + self.findChildren(QPushButton):
+        for widget in self.findChildren(QLabel) + self.findChildren(QPushButton) + [self.set_source]:
             if widget.text() in LABELS:
                 self.labels.append((widget.setText, widget.text()))
             if widget.toolTip() in LABELS:
@@ -466,11 +114,18 @@ class SubtitleWindow(QWidget):
                 if isinstance(path, str) and Path(path).is_absolute() and Path(path).suffix.lower() in FORMATS:
                     if english is None or (isinstance(english, str) and Path(english).is_absolute()
                                            and Path(english).suffix.lower() in ('.srt', '.ass')):
-                        self.append(Path(path), english)
+                        track = task.get('subtitle_track')
+                        if track is not None and (type(track) is not int or track < 0):
+                            continue
+                        manual = 'transcribe' if task.get('transcribe') is True else track
+                        self.append(Path(path), english or manual)
         self.restored = bool(self.items())
         self.refresh()
-        if self.restored:
-            self.show_note(self.t('已恢复上次未完成的队列。点击「继续生成」复用有效缓存。', 'Queue restored. Click Resume to reuse cached results.'))
+        if not self.restored:
+            self.pick_video.setFocus()
+        else:
+            self.queue.setCurrentItem(self.queue.topLevelItem(0))
+            self.show_note(self.t('已恢复未完成的队列。', 'Unfinished queue restored.'))
 
     def t(self, zh, en):
         return en if self.english_ui else zh
@@ -495,12 +150,17 @@ class SubtitleWindow(QWidget):
                 if unavailable:
                     combo.setItemText(index, self.t('不可用 · ', 'Unavailable · ') + unavailable)
         self.show_ai_hint()
-        self.output.setPlaceholderText(self.t('跟随每个视频保存，留空恢复默认', 'Leave blank to save next to each video'))
-        self.queue.setHeaderLabels(self.t(['视频 / 处理步骤', '状态', '本次耗时', '详情 / 结果', '进度'],
-                                          ['Video / Step', 'Status', 'Elapsed', 'Details / Output', 'Progress']))
-        self.dependencies.render()
-        self.update_targets(self.language.currentData())
-        self.show_glossary_hint()
+        self.output.setPlaceholderText(self.t('视频所在目录', 'Beside each video'))
+        self.output.setAccessibleName(self.t('保存到', 'Save to'))
+        self.set_source.setToolTip(self.t('点击选择外挂文件，点箭头选择内挂字幕或语音识别。',
+                                         'Choose a subtitle file. Use the arrow for embedded tracks or transcription.'))
+        for control in (self.pick_video, self.pick_folder, self.set_source, self.settings_button):
+            control.setMinimumWidth(control.sizeHint().width())
+        for control in (self.up, self.down, self.remove, self.clear, self.browse):
+            control.setAccessibleName(control.toolTip())
+        self.queue.setHeaderLabels(self.t(['视频 / 处理步骤', '状态', '本次耗时', '来源 / 结果', '进度'],
+                                          ['Video / Step', 'Status', 'Elapsed', 'Source / Output', 'Progress']))
+        self.update_targets(','.join(self.language.selected))
         self.show_format()
         for item in self.items():
             self.render_task(item)
@@ -572,41 +232,50 @@ class SubtitleWindow(QWidget):
         return '英文' if code == 'en' else LANGUAGES.get(code, code.upper())
 
     def update_targets(self, selected):
-        self.dual = {'bilingual': 'zh', 'bilingual-en': 'en'}
+        labels = {'source': self.t('原文', 'Source'), 'zh': self.language_name('zh'), 'en': self.language_name('en')}
         for index in range(1, self.scene.count()):
             info = self.scene.itemData(index, GLOSSARY)
             if info:
                 name, code = info
-                self.scene.setItemText(index, f'{self.language_name(code)} · {name}')
-                if code != 'zh':
-                    self.dual['bilingual-' + code] = code
-        with QSignalBlocker(self.language):
-            self.language.clear()
-            self.language.addItem(self.t('仅原文', 'Source only'), 'en')
-            for mode, code in self.dual.items():
-                self.language.addItem(self.t('原文 + ', 'Source + ') + self.language_name(code), mode)
-            self.language.setCurrentIndex(max(0, self.language.findData(selected)))
+                labels[code] = self.language_name(code)
+                self.scene.setItemText(index, f'{labels[code]} · {name}')
+        self.language.populate(labels, selected, self.t('选择 1 至 2 项', 'Select one or two'))
         self.show_matching()
+
+    @property
+    def targets(self):
+        selected = set(self.language.selected) - {'source'}
+        language = self.source_language.currentData()
+        if language in selected and not any(self.track_overrides_language(item, language) for item in self.items()):
+            selected.discard(language)
+        return selected
+
+    @staticmethod
+    def track_overrides_language(item, language):
+        if not item.data(1, ROLE) and type(item.manual) is int:
+            track = item.source(language)
+            return track is None or track.language not in ('auto', language)
+        return False
 
     def show_glossary_hint(self):
         info = self.scene.currentData(GLOSSARY)
-        target = self.dual.get(self.language.currentData())
         hint = self.scene.currentData(Qt.ToolTipRole) or ''
-        if target and info and info[1] != target:
+        if self.targets and info and info[1] not in self.targets:
             hint += '\n' + self.t('目标语言不同，此库的术语和整句译文不会生效。',
                                   'The target language differs. Terms and phrases from this glossary will be ignored.')
         self.scene.setToolTip(hint)
 
     def show_matching(self):
         code = self.source_language.currentData()
-        for mode, target in self.dual.items():
-            item = self.language.model().item(self.language.findData(mode))
-            item.setEnabled(code != target)
-        if self.dual.get(self.language.currentData()) == code:
-            self.language.setCurrentIndex(self.language.findData('en'))
         tags = {'auto': '.en、.eng、.orig', 'en': '.en、.eng', 'zh': '.orig'}.get(code, '.' + code)
-        self.source_language.setToolTip(self.t(f'自动匹配同名的 {tags} 原文字幕（SRT / ASS），未找到时将识别语音。',
-                                 f'Match {tags.replace("、", ", ")} subtitles (SRT / ASS) by filename, otherwise transcribe audio.'))
+        if hasattr(self, 'summary'):
+            self.show_secondary()
+            for task in self.items():
+                if not task.data(1, RAW) or task.data(1, RAW) == '待处理':
+                    self.scan_source(task)
+                    self.render_task(task)
+        self.source_language.setToolTip(self.t(f'自动匹配同名的 {tags} 原文字幕（SRT / ASS），再查内挂文本字幕，最后识别语音。',
+                                 f'Match {tags.replace("、", ", ")} files first, then embedded text subtitles, then speech.'))
 
     def load_ai_models(self):
         provider = self.ai_cli.currentData()
@@ -618,12 +287,12 @@ class SubtitleWindow(QWidget):
     def schedule_models(self):
         self.model_delay.stop()
         provider = self.ai_cli.currentData()
-        if self.more.isChecked() and self.language.currentData() in self.dual and provider != 'deepseek' and provider not in self.model_lists:
+        if self.more.isChecked() and self.targets and provider != 'deepseek' and provider not in self.model_lists:
             self.model_delay.start(150)
 
     def refresh_ai_models(self):
         provider = self.ai_cli.currentData()
-        if provider == 'deepseek' or provider in self.model_queries or self.language.currentData() not in self.dual:
+        if provider == 'deepseek' or provider in self.model_queries or not self.targets:
             return
         self.model_delay.stop()
         worker = new_worker(self)
@@ -702,16 +371,21 @@ class SubtitleWindow(QWidget):
         except ValueError:
             pass
 
+    @property
+    def two_lines(self):
+        return len(self.language.selected) == 2 and ('source' not in self.language.selected or bool(self.targets))
+
     def show_secondary(self):
         self.schedule_models()
         self.show_glossary_hint()
-        bilingual = self.language.currentData() in self.dual
-        self.ai_label.setVisible(bilingual)
-        self.ai_settings.setVisible(bilingual)
+        translating = bool(self.targets)
+        self.dependencies.render()
+        self.privacy.setVisible(translating)
+        self.ai_label.setVisible(translating)
+        self.ai_settings.setVisible(translating)
         for widget in self.secondary:
-            widget.setVisible(bilingual)
-        if hasattr(self, 'summary'):
-            self.refresh()
+            widget.setVisible(self.two_lines)
+        self.refresh()
 
     def show_format(self):
         styled = self.format.currentData() == 'ass'
@@ -722,15 +396,15 @@ class SubtitleWindow(QWidget):
 
     def options(self):
         scene = self.scene.currentData()
-        values = {'source_language': self.source_language.currentData(), 'scene': scene,
-                  'language': self.language.currentData(), 'format': self.format.currentData(),
+        values = {'source_language': self.source_language.currentData(),
+                  'languages': ','.join(self.language.selected), 'format': self.format.currentData(),
                   'delivery': self.delivery.currentData(), 'ai_cli': self.ai_cli.currentData()}
-        if self.language.currentData() in self.dual and self.ai_model.currentText().strip():
+        if self.targets and self.ai_model.currentText().strip():
             values['ai_model'] = self.ai_model.currentText().strip()
         if self.model.currentData():
             values['model_dir'] = self.model.currentData()
         if scene != 'general':
-            values.update(scene='general', library=scene)
+            values['library'] = scene
         for name, widget in self.fields.items():
             if isinstance(widget, QFontComboBox):
                 values[name] = widget.currentFont().family()
@@ -742,11 +416,11 @@ class SubtitleWindow(QWidget):
 
     def save(self):
         try:
-            pending = [dict(video=item.data(0, ROLE), english=item.data(2, ROLE))
+            pending = [dict(video=item.data(0, ROLE), **item.source_options())
                        for item in self.items() if not item.data(1, ROLE)]
             settings = self.options()
             settings.pop('ai_model', None)
-            atomic_json(self.state, dict(settings, ai_models=self.ai_models, ui_language=self.ui_language.currentData(),
+            atomic_json(self.state, dict(settings, setup_seen=self.setup_seen, ai_models=self.ai_models, ui_language=self.ui_language.currentData(),
                         directory=self.output.text().strip(), pending=pending,
                         models=[self.model.itemData(i) for i in range(self.model.count())],
                         libraries=[self.scene.itemData(i) for i in range(1, self.scene.count())]))
@@ -783,13 +457,13 @@ class SubtitleWindow(QWidget):
         if not restoring:
             combo.setCurrentIndex(index)
             if combo is self.scene:
-                self.update_targets(self.language.currentData())
-                self.show_secondary()
+                self.update_targets(','.join(self.language.selected))
             self.save()
+        return True
 
     def run_download(self, label, script, argument=None, progress=False):
         initial = label if progress else label + '\n' + self.t('正在获取文件信息…', 'Getting file sizes…')
-        dialog = QProgressDialog(initial, self.t('取消', 'Cancel'), 0, 100 if progress else 0, self)
+        dialog = QProgressDialog(initial, self.t('取消', 'Cancel'), 0, 100 if progress else 0, self.guide or self)
         dialog.setWindowTitle('SubMintAI')
         dialog.setWindowIcon(self.windowIcon())
         dialog.setMinimumWidth(360)
@@ -827,14 +501,18 @@ class SubtitleWindow(QWidget):
         dialog.deleteLater()
         return result
 
-    def download_model(self, name):
+    def fetch_model(self, name):
         label = self.t(f'正在从 Hugging Face 下载 {name}…', f'Downloading {name} from Hugging Face…')
         result = self.run_download(label, 'download_model.py', name)
         if result == 1:
-            self.add_resource(self.model, download_folder(name))
+            return download_folder(name)
         elif result == 2:
-            QMessageBox.warning(self, self.t('下载失败', 'Download failed'),
+            QMessageBox.warning(self.guide or self, self.t('下载失败', 'Download failed'),
                                 self.t('请检查网络和磁盘空间，或导入本地模型。', 'Check your connection and disk space, or import a local model.'))
+
+    def download_model(self, name):
+        if path := self.fetch_model(name):
+            self.add_resource(self.model, path)
 
     def download_ffmpeg(self):
         if self.current or not self.dependencies.media_missing():
@@ -866,13 +544,13 @@ class SubtitleWindow(QWidget):
             installed = install_runtime(component, accept_nvidia_license=accept_nvidia_license,
                                         run_download=lambda script, work: self.run_download(label, script, work, progress=True))
         except InstallError as exc:
-            QMessageBox.warning(self, title, self.t(exc.zh, str(exc)))
+            QMessageBox.warning(self.guide or self, title, self.t(exc.zh, str(exc)))
             return
         except RuntimeError as exc:
-            QMessageBox.warning(self, title, str(exc))
+            QMessageBox.warning(self.guide or self, title, str(exc))
             return
         except OSError:
-            QMessageBox.warning(self, title, self.t(
+            QMessageBox.warning(self.guide or self, title, self.t(
                 '下载、校验或安装失败。请检查网络、目录权限和磁盘空间。',
                 'Download, verification or installation failed. Check network access, permissions and free space.'))
             return
@@ -904,47 +582,115 @@ class SubtitleWindow(QWidget):
         if folder:
             self.add([folder])
 
-    def choose_english(self):
+    def editable_task(self):
         selected = self.queue.selectedItems()
-        if len(selected) != 1 or selected[0].data(1, ROLE):
-            self.show_note(self.t('请先选中一个尚未完成的视频。移除后重新添加可恢复自动匹配。', 'Select one unfinished video. Remove and re-add it to restore automatic matching.'))
+        if len(selected) == 1 and not selected[0].parent() and not selected[0].data(1, ROLE):
+            return selected[0]
+
+    def update_edit_actions(self):
+        item = self.editable_task()
+        selected = self.selected_task()
+        index = self.queue.indexOfTopLevelItem(selected) if selected else -1
+        self.up.setEnabled(index > 0)
+        self.down.setEnabled(0 <= index < self.queue.topLevelItemCount() - 1)
+        self.remove.setEnabled(bool(self.queue.selectedItems()))
+        self.clear.setEnabled(bool(self.queue.topLevelItemCount()))
+        self.set_source.setEnabled(item is not None)
+        self.auto_source.setVisible(bool(item and item.manual is not None))
+
+    def choose_english(self):
+        item = self.editable_task()
+        if item:
+            name, _ = QFileDialog.getOpenFileName(self, self.t('选择原文字幕', 'Choose source subtitles'),
+                str(Path(item.data(0, ROLE)).parent), self.t('原文字幕 (*.srt *.ass)', 'Source subtitles (*.srt *.ass)'))
+            if name:
+                self.assign_source(item, name)
+
+    def reset_source(self):
+        if item := self.editable_task():
+            self.assign_source(item, None)
+
+    def show_sources(self):
+        if item := self.editable_task():
+            self.scanner.request(item, priority=True)
+            fill_source_menu(self, item)
+
+    def assign_source(self, item, name):
+        if self.current or self.waiting or item is not self.editable_task():
             return
-        item = selected[0]
-        name, _ = QFileDialog.getOpenFileName(self, self.t('选择原文字幕', 'Choose source subtitles'), str(Path(item.data(0, ROLE)).parent), self.t('原文字幕 (*.srt *.ass)', 'Source subtitles (*.srt *.ass)'))
-        if name:
-            item.setData(2, ROLE, name)
-            item.setData(1, RAW, '待处理')
-            item.setData(3, RAW, '')
-            self.render_task(item)
-            self.show_detail(item)
-            self.save()
+        item.setData(2, ROLE, name)
+        self.scan_source(item)
+        item.setData(1, RAW, '待处理')
+        item.setData(3, RAW, '')
+        item.setText(4, '—')
+        item.takeChildren()
+        self.render_task(item)
+        self.show_detail(item)
+        self.show_secondary()
+        self.save()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 905
+        if self.queue.isColumnHidden(2) != compact:
+            self.queue.setColumnHidden(2, compact)
+            self.queue.setColumnWidth(0, 165 if compact else 215)
+            self.queue.setColumnWidth(1, 90 if compact else 110)
 
     def dragEnterEvent(self, event):
-        if not self.current and any(url.isLocalFile() for url in event.mimeData().urls()):
+        if not self.current and not self.waiting and any(url.isLocalFile() for url in event.mimeData().urls()):
             event.acceptProposedAction()
             self.highlight_drop(True)
 
     def highlight_drop(self, active):
-        self.empty.setProperty('hover', active)
-        self.empty.style().unpolish(self.empty)
-        self.empty.style().polish(self.empty)
+        for widget in (self.empty, self.queue):
+            widget.setProperty('hover', active)
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
 
     def dragLeaveEvent(self, event):
         self.highlight_drop(False)
 
     def dropEvent(self, event):
         self.highlight_drop(False)
-        if not self.current:
+        if not self.current and not self.waiting:
             self.add([url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()])
             event.acceptProposedAction()
 
-    def append(self, path, english=None):
-        item = QTreeWidgetItem([f'{path.name}  ·  {path.parent.name}', '', '—', ''])
-        item.setData(0, ROLE, str(path))
-        item.setData(2, ROLE, english)
-        self.render_task(item)
-        item.setToolTip(0, str(path))
+    def append(self, path, manual=None):
+        item = VideoItem(path, manual)
         self.queue.addTopLevelItem(item)
+        self.scan_source(item)
+        self.render_task(item)
+
+    def scan_source(self, item):
+        if item.manual is None and match_source(item.video, self.source_language.currentData()):
+            return
+        if not isinstance(item.manual, str):
+            self.scanner.request(item)
+
+    def tracks_ready(self, item):
+        if item.data(1, ROLE) or item is self.current:
+            return
+        self.render_task(item)
+        if self.editable_task() is item:
+            if self.set_source.menu().isVisible():
+                fill_source_menu(self, item)
+            if not self.waiting:
+                self.show_detail(item)
+        if type(item.manual) is int:
+            self.show_secondary()
+
+    def media_checked(self):
+        if self.dependencies.worker.state() != QProcess.NotRunning:
+            return
+        if not self.dependencies.results.get('ffprobe'):
+            for item in self.items():
+                if item.probe_failed and not item.data(1, ROLE):
+                    item.stamp = None
+                    self.scan_source(item)
+                    self.render_task(item)
+        self.resume_start()
 
     def add(self, paths):
         known = {Path(item.data(0, ROLE)) for item in self.items() if not item.data(1, ROLE)}
@@ -961,8 +707,7 @@ class SubtitleWindow(QWidget):
         if count:
             if not self.queue.currentItem():
                 self.queue.setCurrentItem(self.queue.topLevelItem(0))
-            self.detail.clear()
-            self.detail.hide()
+            self.detail.set_path('')
         else:
             self.show_note(self.t('没有新增视频，请检查格式或是否重复添加。', 'No new videos. Check file formats and duplicates.'))
         self.save()
@@ -976,15 +721,17 @@ class SubtitleWindow(QWidget):
             self.save()
 
     def clear_queue(self):
+        self.scanner.shutdown()
         self.queue.clear()
-        self.refresh()
+        self.show_secondary()
         self.save()
 
     def remove_selected(self):
         for item in self.queue.selectedItems():
             if not item.parent():
                 self.queue.takeTopLevelItem(self.queue.indexOfTopLevelItem(item))
-        self.refresh()
+                self.scanner.discard(item)
+        self.show_secondary()
         self.save()
 
     def selected_task(self):
@@ -1002,8 +749,7 @@ class SubtitleWindow(QWidget):
                 self.show_note(self.t(f'暂时无法打开目录，请确认该目录已创建。{folder}', f'Cannot open folder. Check that it exists. {folder}'))
 
     def show_note(self, text):
-        self.detail.setText(text)
-        self.detail.setVisible(bool(text))
+        self.detail.set_path(text)
 
     def show_detail(self, item):
         if item:
@@ -1021,18 +767,20 @@ class SubtitleWindow(QWidget):
             if failed:
                 summary += self.t(f' · 失败 {failed}', f' · Failed {failed}')
         else:
-            folder = self.output.text().strip()
-            summary = (self.t('保存到 ', 'Save to ') + folder if folder else
-                       self.t('默认保存在视频所在目录', 'Save beside each video'))
-        if self.language.currentData() in self.dual and not self.current:
-            summary = self.t('翻译与校对', 'Translation and review') + ' · ' + self.ai_cli.currentText() + '    ' + summary
+            summary = self.t(f'{len(items)} 个视频', f'{len(items)} video' if len(items) == 1 else f'{len(items)} videos')
         self.summary.setText(summary)
-        self.summary.setToolTip(summary)
-        self.controls.setEnabled(not self.current)
-        self.queue_tools.setVisible(bool(items))
-        self.queue_tools.setEnabled(not self.current)
+        self.output.setToolTip(self.output.text().strip() or self.t('留空保存在视频旁', 'Leave blank to save beside each video'))
+        self.service_note.setText(self.ai_cli.currentText() + self.t(' · 可能发送字幕并消耗额度', ' · May send subtitles and use quota'))
+        self.service_note.setVisible(bool(self.targets) and not self.current)
+        idle = not self.current and not self.waiting
+        self.controls.setEnabled(idle)
+        self.quick_setup.setEnabled(idle)
+        self.pick_video.setEnabled(idle)
+        self.pick_folder.setEnabled(idle)
+        self.queue_tools.setEnabled(idle and bool(items))
+        self.update_edit_actions()
+        self.start.setVisible(not self.current)
         self.empty.setVisible(not items)
-        self.queue.setVisible(bool(items))
         self.pause.setVisible(bool(self.current))
         self.open.setVisible(bool(done))
         self.bar.setVisible(bool(self.current))
@@ -1040,31 +788,103 @@ class SubtitleWindow(QWidget):
         self.open.setEnabled(bool(items))
         blocked = self.dependencies.media_missing() and self.delivery.currentData() == 'mkv'
         checking = self.dependencies.worker.state() != QProcess.NotRunning
-        missing_ai = self.language.currentData() in self.dual and self.dependencies.results.get(self.ai_cli.currentData())
-        self.setup_action.setVisible(not self.current and not checking and bool(blocked or missing_ai))
+        missing_ai = bool(self.targets) and self.dependencies.results.get(self.ai_cli.currentData())
+        self.setup_action.setVisible(done < len(items) and idle and not checking and bool(blocked or missing_ai))
         self.setup_action.setText(self.t('安装 FFmpeg', 'Set up FFmpeg') if blocked else
                                   self.t('配置翻译工具', 'Set up translation'))
-        self.start.setEnabled(not self.current and done < len(items) and not blocked and not checking)
+        self.start.setEnabled(not self.current and done < len(items))
         self.start.setToolTip(self.t('请先安装 FFmpeg，或改用外挂字幕',
                                      'Install FFmpeg or choose sidecar output.') if blocked else '')
         resume = failed or self.stopping or self.restored
         self.start.setText(self.t('继续生成', 'Resume') if resume else self.t('开始生成', 'Start'))
+        if self.waiting:
+            self.start.setText(self.t('取消等待', 'Cancel start'))
         if not items:
-            self.detail.clear()
-            self.detail.hide()
+            self.detail.set_path('')
             self.bar.setRange(0, 100)
             self.bar.setValue(0)
 
+    def prepare(self):
+        self.dependencies.scan()
+        if not self.setup_seen:
+            self.show_setup()
+
+    def show_setup(self, *, task=False, speech=True):
+        if self.current or self.guide:
+            return
+        if self.settings.isVisible():
+            self.settings.accept()
+        self.guide = SetupDialog(self, task=task, speech=speech)
+        self.guide.finished.connect(self.setup_finished)
+        self.guide.open()
+
+    def setup_finished(self, result):
+        start = self.guide.task and result == SetupDialog.Accepted
+        recheck = not self.guide.speech and not self.guide.try_cache
+        self.setup_seen = True
+        self.guide = None
+        self.save()
+        if start:
+            if recheck:
+                self.start_queue()
+            else:
+                self.begin()
+
+    def setup_tools(self):
+        if self.delivery.currentData() == 'mkv' and self.dependencies.media_missing():
+            self.show_setup(speech=False)
+        else:
+            self.dependencies.details()
+
+    def resume_start(self):
+        if self.waiting and not self.scanner.active and self.dependencies.worker.state() == QProcess.NotRunning:
+            self.waiting = False
+            self.show_note('')
+            self.refresh()
+            self.start_queue()
+
     def start_queue(self):
+        if self.waiting:
+            self.waiting = False
+            self.show_note('')
+            self.refresh()
+            return
         pending = [item for item in self.items() if not item.data(1, ROLE)]
-        if pending and not self.current and ensure_ready(self, pending):
-            self.begin()
+        if not pending or self.current or self.guide:
+            return
+        language = self.source_language.currentData()
+        deps = self.dependencies
+        media = self.delivery.currentData() == 'mkv'
+        speech = scanning = False
+        for item in pending:
+            if not item.video.is_file():
+                continue
+            self.scan_source(item)
+            source = item.source(language)
+            if isinstance(source, Path):
+                continue
+            media = True
+            if item.checking and item.manual != 'transcribe':
+                scanning = True
+            elif not source and type(item.manual) is not int:
+                # Recheck after installing ffprobe before asking for a speech model.
+                if item.manual == 'transcribe' or not (item.probe_failed and deps.results.get('ffprobe')):
+                    speech = True
+        if media and (scanning or deps.worker.state() != QProcess.NotRunning):
+            self.waiting = True
+            self.show_note(self.t('正在检查字幕来源…', 'Checking subtitle sources…'))
+            self.refresh()
+            return
+        if media:
+            need_model = speech and (not valid_model(self.model.currentData() or MODEL)
+                                     or (deps.ggml and deps.results.get('whisper_cpp')))
+            if need_model or deps.media_missing():
+                self.show_setup(task=True, speech=speech)
+                return
+        self.begin()
 
     def begin(self):
-        if self.current or self.dependencies.worker.state() != QProcess.NotRunning:
-            return
-        if self.dependencies.media_missing() and self.delivery.currentData() == 'mkv':
-            self.dependencies.details()
+        if self.current:
             return
         opts = self.options()
         try:
@@ -1082,21 +902,19 @@ class SubtitleWindow(QWidget):
             QMessageBox.warning(self, self.t('请重新选择模型或领域库', 'Choose another model or glossary'), self.message(str(exc)))
             self.more.setChecked(True)
             return
-        if opts['format'] == 'ass' and opts['language'] in self.dual and opts['en_font_size'] >= opts['font_size']:
+        if opts['format'] == 'ass' and self.two_lines and opts['en_font_size'] >= opts['font_size']:
             QMessageBox.warning(self, self.t('字号设置', 'Font size'), self.t('请在字幕样式中将第二行字号调至小于主字幕字号。', 'Choose a smaller font size for the second line.'))
             self.more.setChecked(True)
             self.toggle.setChecked(True)
             return
         if self.output.text().strip() and not Path(self.output.text().strip()).is_absolute():
             QMessageBox.warning(self, self.t('保存位置', 'Output folder'), self.t('请选择完整目录，或留空保存到各视频旁。', 'Choose an absolute path or leave blank to save next to each video.'))
-            self.more.setChecked(True)
+            self.output.setFocus()
             return
         self.stopping = False
         self.restored = False
         self.pending = [item for item in self.items() if not item.data(1, ROLE)]
-        self.args = []
-        for name, value in opts.items():
-            self.args += ['--' + name.replace('_', '-'), str(value)]
+        self.job_options = opts
         self.save()
         self.advance()
 
@@ -1117,9 +935,9 @@ class SubtitleWindow(QWidget):
         self.refresh()
         self.buffer = b''
         self.error_line = ''
-        english = ['--english', item.data(2, ROLE)] if item.data(2, ROLE) else []
-        self.process.start(str(PYTHON), ['-u', str(APP / 'fast_subtitles.py'), item.data(0, ROLE),
-                           '--output', str(self.destination(item)), *english, *self.args])
+        options = dict(self.job_options, output=self.destination(item), **item.source_options())
+        self.process.start(str(PYTHON), ['-u', str(APP / 'fast_subtitles.py'),
+                                         *worker_args(item.data(0, ROLE), options)])
 
     def tick(self):
         if self.current:
@@ -1129,15 +947,30 @@ class SubtitleWindow(QWidget):
         self.current.setData(1, RAW, stage)
         self.current.setData(3, RAW, message)
         self.render_task(self.current)
-        self.show_note(self.current.text(3))
+        if stage in ('失败', '已完成', '已跳过', '已暂停', '停止失败'):
+            self.show_note(self.current.text(3))
+        else:
+            self.detail.set_path(self.current.text(1))
 
     def render_task(self, item):
         stage = item.data(1, RAW) or '待处理'
         item.setText(1, self.message('并行处理中' if ' + ' in stage else stage))
         item.setToolTip(1, self.message(stage))
         detail = self.message(item.data(3, RAW) or '')
-        if stage == '待处理' and item.data(2, ROLE):
-            detail = self.t('原文字幕 · ', 'Source · ') + item.data(2, ROLE)
+        if stage == '待处理':
+            source = item.source(self.source_language.currentData())
+            if isinstance(source, Path):
+                detail = (self.t('已指定 · ', 'Selected · ') if item.manual else
+                          self.t('已匹配 · ', 'Matched · ')) + source.name
+            elif isinstance(source, Track):
+                detail = (self.t('已指定内挂 ', 'Selected track ') if item.manual is not None else
+                          self.t('内挂 ', 'Embedded ')) + track_label(self, source)
+            elif item.checking and item.manual != 'transcribe':
+                detail = self.t('正在检测字幕…', 'Checking subtitles…')
+            elif type(item.manual) is int:
+                detail = self.t(f'内挂 #{item.manual} 不可用，请重选', f'Track #{item.manual} unavailable. Select another.')
+            else:
+                detail = self.t('本机语音识别', 'Local transcription')
         item.setText(3, detail)
         item.setToolTip(3, detail)
 
@@ -1169,7 +1002,7 @@ class SubtitleWindow(QWidget):
         child.setText(3, self.message(step.get('detail', '')))
         child.setToolTip(3, child.text(3))
         child.setText(4, '—' if percent is None else f'{percent:g}%')
-        color = {'进行中': '#105cad', '完成': '#126043', '失败': '#ac3026'}.get(status, '#556477')
+        color = {'进行中': '#1f4d85', '完成': '#3e536f', '失败': '#ac3026'}.get(status, '#556477')
         child.setForeground(1, QColor(color))
         child.setForeground(4, QColor(color))
 
@@ -1210,6 +1043,9 @@ class SubtitleWindow(QWidget):
         self.bar.setRange(0, 100)
         if self.stopping:
             self.report('已暂停', '已停止当前任务，点击「继续生成」复用有效缓存。')
+        elif code == 0 and status == QProcess.NormalExit and not self.current.data(3, ROLE):
+            if self.current.data(1, RAW) != '失败':
+                self.report('失败', '未收到成品路径，请重试。')
         elif code == 0 and status == QProcess.NormalExit:
             self.bar.setValue(100)
             self.current.setText(4, '100%')
@@ -1217,9 +1053,8 @@ class SubtitleWindow(QWidget):
             stage = '已跳过' if self.current.data(1, RAW) == '已跳过' else '已完成'
             message = self.current.data(3, RAW) or ''
             output = self.current.data(3, ROLE)
-            if output:
-                note = '原文与译文语言相同，仅导出原文 · '
-                message = note + output if message.startswith(note) else output
+            note = '原文与译文语言相同，仅导出原文 · '
+            message = note + output if message.startswith(note) else output
             self.report(stage, message)
         else:
             reason = self.current.data(3, RAW) if self.current.data(1, RAW) == '失败' else self.error_line
@@ -1277,6 +1112,8 @@ class SubtitleWindow(QWidget):
                 self.closing = True
                 self.stop()
                 return
+        self.waiting = False
+        self.scanner.shutdown()
         self.model_delay.stop()
         for worker in list(self.model_queries.values()):
             stop_worker(worker)
@@ -1296,7 +1133,7 @@ def main(argv=None, ui_language=None):
     if len(argv) > 1:
         window.add(argv[1:])
     window.show()
-    window.dependencies.scan()
+    QTimer.singleShot(0, window.prepare)
     return app.exec()
 
 

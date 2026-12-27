@@ -12,7 +12,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ("windows-x64", "macos-x64", "macos-arm64", "linux-x86_64")
 COMMON = ("README.md", "README.zh-CN.md", "LICENSE", "requirements.txt", "skills/submint/SKILL.md",
-          "requirements-cli.txt", "install.py", "app/SubMintAI.ico", "app/chevron.svg", "app/subtitle_policy.toml")
+          "requirements-cli.txt", "install.py", "app/SubMintAI.ico", "app/chevron.svg", "app/check.svg", "app/subtitle_policy.toml")
 WINDOWS = ("install.cmd", "scripts/bootstrap.ps1")
 UNIX = ("install.sh", "scripts/bootstrap.sh")
 

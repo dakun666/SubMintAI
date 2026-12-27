@@ -16,7 +16,9 @@ class SubtitleCues(unittest.TestCase):
         with patch("fast_asr.MODEL", None), self.assertRaisesRegex(ValueError, "请先下载或导入识别模型，或指定原文字幕"):
             list(transcribe(None, Path("."), Mock()))
 
-    def test_custom_model_and_hotword_cache(self):
+    @patch.object(os, 'environ', dict(os.environ, OMP_NUM_THREADS=''))
+    @patch('os.cpu_count', return_value=16)
+    def test_custom_model_and_hotword_cache(self, _cores):
         audio = [(0, np.zeros(RATE), 1)]
         model = Mock()
         segments = [SimpleNamespace(start=0, end=.3, words=None, text="Silverstone", no_speech_prob=.95),
@@ -36,7 +38,7 @@ class SubtitleCues(unittest.TestCase):
             self.assertEqual(cached_language(job), "en")
             self.assertEqual([r["text"] for r in rows], ["Radio!"])
             self.assertEqual(run("Silverstone"), rows)
-            load.assert_called_once_with(str(job), device="cpu", compute_type="int8", local_files_only=True)
+            load.assert_called_once_with(str(job), device="cpu", cpu_threads=6, compute_type="int8", local_files_only=True)
             run("Silverstone DRS")
             weights.write_bytes(b"larger model")
             run("Silverstone DRS")
@@ -73,9 +75,10 @@ class SubtitleCues(unittest.TestCase):
             self.assertEqual([r['text'] for r in rows], ['今日は。', '今日は。'])
             self.assertEqual([c.kwargs['language'] for c in cpu.transcribe.call_args_list], [None, 'ja'])
             self.assertEqual(load.call_args.kwargs['compute_type'], 'int8')
+            self.assertEqual(load.call_args_list[0].kwargs['cpu_threads'], 0)
 
     def test_forced_cpu_without_int8(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(os, 'environ', dict(os.environ, SUBMINT_CPU_ONLY='1')), \
+        with tempfile.TemporaryDirectory() as tmp, patch.object(os, 'environ', dict(os.environ, SUBMINT_CPU_ONLY='1', OMP_NUM_THREADS='2')), \
                 patch('fast_asr.check', side_effect=AssertionError), \
                 patch('ctranslate2.get_supported_compute_types', return_value={'float32'}), \
                 patch('fast_asr._audio',return_value=[(0,np.zeros(RATE),1)]), \
@@ -85,7 +88,7 @@ class SubtitleCues(unittest.TestCase):
             segment = SimpleNamespace(start=0, end=1, words=None, text='Hello.')
             load.return_value.transcribe.return_value = ([segment], SimpleNamespace(language='en'))
             list(transcribe(None, job, Mock(), model_dir=job))
-            load.assert_called_once_with(str(job), device='cpu', compute_type='float32', local_files_only=True)
+            load.assert_called_once_with(str(job), device='cpu', cpu_threads=0, compute_type='float32', local_files_only=True)
 
     def test_decoder_loop_keeps_commentary_and_radio(self):
         text = 'to the party.' + ' La,' * 24 + ' Lap 57.'

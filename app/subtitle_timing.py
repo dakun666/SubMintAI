@@ -3,6 +3,12 @@ import json
 import threading
 import time
 
+WEIGHTS = {'提取内挂字幕': 8, '提取音频': 4, '语音识别': 42, '封装 MKV': 15}
+
+
+def _weight(name):
+    return 50 if name in ('中文翻译', '英文翻译') or name.startswith('Translation · ') else WEIGHTS.get(name, 1)
+
 
 class Timeline:
     def __init__(self, names):
@@ -36,14 +42,18 @@ class Timeline:
 
     def send(self, stage=None, message=None, **extra):
         with self.lock:
+            # A heartbeat may already be waiting for this lock when the result is sent.
+            if stage is None and self.stop.is_set():
+                return
+            if 'output' in extra:
+                self.stop.set()
             now = time.monotonic()
             active = list(self.started)
             for name in active:
                 self.steps[name]['seconds'] = round(now - self.started[name], 3)
             steps = list(self.steps.values())
-            weights = {'提取音频': 4, '英文识别': 42, '中文翻译': 50, '英文翻译': 50, '封装 MKV': 15}
-            total = sum(weights.get(s['name'], 1) for s in steps)
-            percent = sum(weights.get(s['name'], 1)*(s['percent'] or 0) for s in steps)/total
+            total = sum(_weight(s['name']) for s in steps)
+            percent = sum(_weight(s['name'])*(s['percent'] or 0) for s in steps)/total
             payload = dict(stage=stage or ' + '.join(active) or '准备',
                            message=message or ' · '.join(self.steps[n]['detail'] for n in active),
                            percent=100 if 'output' in extra else min(99, int(percent)),

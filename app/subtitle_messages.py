@@ -20,6 +20,12 @@ _MESSAGES = {
     '失败': 'Failed', '已复用': 'Reused', '已跳过': 'Skipped', '已暂停': 'Paused',
     '已结束': 'Stopped', '停止中': 'Stopping', '停止失败': 'Stop failed',
     '读取原文': 'Read source subtitles', '提取音频': 'Extract audio', '语音识别': 'Transcribe',
+    '提取内挂字幕': 'Extract embedded subtitles',
+    '无法读取内挂字幕信息': 'Cannot read subtitle tracks. Check the video and ffprobe.',
+    '指定的内挂字幕轨不存在，请重新选择': 'The selected track is missing. Choose another track.',
+    '指定的内挂字幕轨不是可用的文本字幕，请重新选择': 'Select a supported text subtitle track.',
+    '内挂字幕提取失败，请切换字幕轨或使用语音识别': 'Could not extract subtitles. Choose another track or transcribe audio.',
+    '内挂字幕为空或时间无效，请切换字幕轨或使用语音识别': 'Empty or invalid subtitles. Choose another track or transcribe audio.',
     '中文翻译': 'Translate to Chinese', '英文翻译': 'Translate to English',
     '自动校对': 'Proofread',
     '导出校验': 'Export and verify', '封装 MKV': 'Mux MKV', '检查成品': 'Check output',
@@ -33,6 +39,7 @@ _MESSAGES = {
     '请安装或修复 FFmpeg，然后重新检测环境': 'Install or repair FFmpeg, then recheck dependencies.',
     '没有中文译文': 'No Chinese translation returned.',
     '没有英文译文': 'No English translation returned.',
+    '未收到成品路径，请重试。': 'Missing output path. Try again.',
     '没有可用的原文字幕': 'No usable source subtitles.',
     '请先下载或导入识别模型，或指定原文字幕': 'Download or import a speech model, or select source subtitles.',
     '原文字幕保存后条数不符，保留音频以便恢复': 'Source subtitle count changed on save. Audio retained for retry.',
@@ -110,12 +117,13 @@ def _translation_stage(text, english):
     stages = text.split(' + ')
     translated = []
     for stage in stages:
-        if match := re.fullmatch(r'Translation · ([A-Z]{2,3})', stage):
-            code = match[1].lower()
+        if match := re.fullmatch(r'(Translation|Proofread) · ([A-Z]{2,3})', stage):
+            code = match[2].lower()
+            review = match[1] == 'Proofread'
             if english:
-                translated.append('Translate to ' + LANGUAGE_NAMES.get(code, code.upper()))
+                translated.append(('Proofread ' if review else 'Translate to ') + LANGUAGE_NAMES.get(code, code.upper()))
             else:
-                translated.append('翻译 · ' + LANGUAGES.get(code, code.upper()))
+                translated.append(('校对 · ' if review else '翻译 · ') + LANGUAGES.get(code, code.upper()))
         elif stage in _MESSAGES:
             translated.append(_MESSAGES[stage] if english else stage)
         else:
@@ -124,7 +132,7 @@ def _translation_stage(text, english):
 
 
 def chinese_message(text: str) -> str:
-    if 'Translation · ' in text:
+    if 'Translation · ' in text or 'Proofread · ' in text:
         return _translation_stage(text, False)
     if match := re.fullmatch(r'whisper-cli failed \(exit (-?\d+)\)', text):
         return f'whisper-cli 运行失败，退出码 {match[1]}'
@@ -135,7 +143,7 @@ def english_message(text: str) -> str:
     """Translate protocol fields without replacing words inside paths or diagnostics."""
     if text in _MESSAGES:
         return _MESSAGES[text]
-    if 'Translation · ' in text:
+    if 'Translation · ' in text or 'Proofread · ' in text:
         return _translation_stage(text, True)
     if text.isascii():
         return text
@@ -167,8 +175,7 @@ LABELS = {
     '跟随系统': 'System', '界面语言': 'Interface', '自动识别': 'Auto',
     **{label: LANGUAGE_NAMES[code] for code, label in LANGUAGES.items()},
     '通用': 'General',
-    '原文 + 英文': 'Source + English', '原文 + 中文': 'Source + Chinese',
-    '仅原文': 'Source only', '外挂字幕文件': 'Sidecar file', '内挂至新 MKV': 'New MKV',
+    '外挂字幕文件': 'Sidecar file', '内挂至新 MKV': 'New MKV',
     '字幕样式': 'Style', '源语言': 'Source', '字幕内容': 'Subtitles', '字幕格式': 'Format',
     '输出方式': 'Output', '识别模型': 'Speech model', '导入模型…': 'Import model…',
     '下载模型': 'Download model', '领域库': 'Glossary', '导入领域库…': 'Import glossary…',
@@ -177,10 +184,13 @@ LABELS = {
     '选择本机领域库 JSON，只保存路径，不复制文件。': 'Choose a local glossary JSON. Only the path is saved.',
     '保存到': 'Save to', '选择目录…': 'Browse…', '主字体': 'Main font', '第二行字体': 'Second line font',
     '字号': 'Size', '位置': 'Position', '上下边距': 'Vertical margin',
-    '添加视频…': 'Add videos…', '添加文件夹…': 'Add folder…', '指定原文字幕…': 'Set source subtitles…',
+    '添加视频': 'Add videos', '添加文件夹': 'Add folder', '指定原文字幕…': 'Set source subtitles…',
     '上移': 'Up', '下移': 'Down', '移除所选': 'Remove selected', '清空列表': 'Clear queue',
     '拖入视频或文件夹': 'Drop videos or folders here',
-    '选择视频': 'Choose videos', '选择文件夹': 'Choose folder',
+    '快速配置': 'Quick setup', '恢复自动匹配': 'Match automatically',
+    '字幕来源': 'Source subtitles', '输出设置': 'Output settings',
+    '字幕和上下文可能发送至所选服务并消耗额度。':
+        'Subtitles and context may be sent to the service and use your quota.',
     '设置': 'Settings', '更多选项': 'More options', '完成': 'Done',
     '暂停队列': 'Pause', '打开输出目录': 'Open output folder',
     '停止当前任务，保留可复用的识别和翻译结果': 'Stop the current job and keep reusable transcripts and translations.',

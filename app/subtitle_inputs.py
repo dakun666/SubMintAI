@@ -65,8 +65,10 @@ _SHORT.update({
     'mao': 'mi', 'may': 'ms', 'per': 'fa', 'rum': 'ro', 'slo': 'sk', 'tib': 'bo', 'wel': 'cy',
 })
 
-EXPORTS = re.compile(r'\.(?:[a-z]{2,3}-)?(?:orig|' + '|'.join(LANGUAGES) + r')\.(?:ass|srt)\.mkv\Z',
-                     re.I | re.ASCII)
+EXPORTS = re.compile(
+    r'\.(?:translated-[a-z]{2,3}(?:-[a-z]{2,3})?|[a-z]{2,3}-source|'
+    r'(?:[a-z]{2,3}-)?(?:orig|' + '|'.join(LANGUAGES) + r'))\.(?:ass|srt)\.mkv\Z',
+    re.I | re.ASCII)
 
 
 def language_code(value):

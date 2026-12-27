@@ -12,6 +12,7 @@ from pathlib import Path
 from process_control import terminate_tree
 from runtime_io import acquire_lock, atomic_json, release_lock
 from subtitle_inputs import videos
+from subtitle_job import worker_args
 from subtitle_paths import ROOT
 
 WORKER = Path(__file__).with_name('fast_subtitles.py')
@@ -50,8 +51,8 @@ def plan(inputs, options):
         files.extend(matches)
     files = list(dict.fromkeys(files))
     source = options.get('english')
-    if source and len(files) != 1:
-        raise ValueError('An explicit subtitle file requires exactly one video.')
+    if (source or options.get('subtitle_track') is not None) and len(files) != 1:
+        raise ValueError('An explicit subtitle file or track requires exactly one video.')
     opts = dict(options)
     for key in ('output', 'english', 'model_dir', 'library'):
         if opts.get(key):
@@ -67,7 +68,7 @@ def check_source(path):
         raise ValueError('Expected an existing SRT or ASS source file.')
 
 
-def edit(path, action, index=0, position=0, source=None, jobs=None):
+def edit(path, action, index=0, position=0, *, source=None, subtitle_track=None, transcribe=False, jobs=None):
     with locked(path):
         items = read(path, [])
         if action == 'add':
@@ -86,8 +87,10 @@ def edit(path, action, index=0, position=0, source=None, jobs=None):
         elif action == 'source':
             item = items[index - 1]
             if source:
+                source = Path(source).expanduser().resolve()
                 check_source(source)
-            item['options']['english'] = str(Path(source).resolve()) if source else None
+            item['options'].update(english=str(source) if source else None,
+                                   subtitle_track=subtitle_track, transcribe=transcribe)
             item['status'] = 'pending'
             item.pop('progress', None)
         else:
@@ -97,10 +100,7 @@ def edit(path, action, index=0, position=0, source=None, jobs=None):
 
 
 def worker_events(job, stop):
-    args = [sys.executable, '-u', str(WORKER), job['video']]
-    for key, value in job['options'].items():
-        if value is not None:
-            args.append('--' + key.replace('_', '-') + '=' + str(value))
+    args = [sys.executable, '-u', str(WORKER), *worker_args(job['video'], job['options'])]
     child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              encoding='utf8', errors='replace', start_new_session=os.name == 'posix',
                              creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))

@@ -15,6 +15,8 @@ from subtitle_library import ggml_model
 from subtitle_paths import FF, PROBE, MODEL, CUDA_DIR
 
 RATE = 16000
+MODEL_FILES = ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt",
+               "vocabulary.json", "preprocessor_config.json")
 CJK = r"\u3040-\u30ff\u3400-\u9fff"
 
 
@@ -249,17 +251,17 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
     model_dir = model_dir or MODEL
     if model_dir is None:
         raise ValueError("请先下载或导入识别模型，或指定原文字幕")
-    if os.name == "nt" and CUDA_DIR and CUDA_DIR.is_dir() and str(CUDA_DIR) not in os.get_exec_path():
-        os.environ["PATH"] = str(CUDA_DIR) + os.pathsep + os.environ.get("PATH", "")
-    import ctranslate2
-    from faster_whisper import WhisperModel, __version__
+    ggml = ggml_model(model_dir)
+    if not ggml:
+        if os.name == "nt" and CUDA_DIR and CUDA_DIR.is_dir() and str(CUDA_DIR) not in os.get_exec_path():
+            os.environ["PATH"] = str(CUDA_DIR) + os.pathsep + os.environ.get("PATH", "")
+        import ctranslate2
+        from faster_whisper import WhisperModel, __version__
 
     job.mkdir(parents=True, exist_ok=True)
     hotwords = (hotwords or "").strip() or None
-    ggml = ggml_model(model_dir)
     version = [3, 'whisper.cpp-1' if ggml else __version__, str(model_dir.resolve()), source_language, hotwords]
-    files = (ggml.name,) if ggml else ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt",
-                                      "vocabulary.json", "preprocessor_config.json")
+    files = (ggml.name,) if ggml else MODEL_FILES
     for name in files:
         path = model_dir / name
         if name == "model.bin" or path.is_file():
@@ -290,7 +292,9 @@ def transcribe(video: Path, job: Path, progress, audio_progress=None, source_lan
                         compute = "int8_float32" if gpu else "int8"
                         if not gpu and compute not in ctranslate2.get_supported_compute_types("cpu"):
                             compute = "float32"
-                        model = WhisperModel(str(model_dir), device="cuda" if gpu else "cpu",
+                        # Keep the runtime default on small CPUs and respect explicit OpenMP tuning.
+                        threads = 6 if not gpu and (os.cpu_count() or 0) >= 12 and not os.getenv('OMP_NUM_THREADS') else 0
+                        model = WhisperModel(str(model_dir), device="cuda" if gpu else "cpu", cpu_threads=threads,
                                              compute_type=compute, local_files_only=True)
                     segments, info = model.transcribe(audio, language=language, beam_size=5, temperature=0.0,
                                                       word_timestamps=True, vad_filter=True, hotwords=hotwords,
